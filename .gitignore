@@ -1,0 +1,12 @@
+__pycache__/
+output_views*/
+
+# Large generated files/dirs
+checkpoints/
+data/
+logs/
+results/
+wandb/
+distill_records_*.pt
+outputs/
+*.partial.jsonl
