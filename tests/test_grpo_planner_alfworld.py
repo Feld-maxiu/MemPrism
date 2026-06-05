@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,12 @@ def _policy_args(**overrides):
 
 def _chat_response(text):
     return {"choices": [{"message": {"content": text}}]}
+
+
+def _shell_default(script_text: str, name: str) -> str:
+    match = re.search(rf'{name}="\$\{{{name}:-([^}}]+)\}}"', script_text)
+    assert match, f"missing default for {name}"
+    return match.group(1)
 
 
 def test_compute_group_advantages_zeroes_constant_rewards():
@@ -183,6 +190,16 @@ def test_wait_for_model_ready_resolves_single_available_model_id():
 
     assert client.calls == 2
     assert client.model_name == "served-id"
+
+
+def test_grpo_launcher_default_policy_tp_matches_qwen25_vl_attention_heads():
+    script = Path("scripts/run_grpo_planner_alfworld.sh").read_text(encoding="utf-8")
+
+    policy_gpus = _shell_default(script, "POLICY_GPUS").split(",")
+    policy_tp = int(_shell_default(script, "POLICY_TP"))
+
+    assert len(policy_gpus) == policy_tp
+    assert 28 % policy_tp == 0
 
 
 def test_grpo_checkpoint_loads_with_existing_eval_loader():

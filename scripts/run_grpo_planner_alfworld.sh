@@ -7,7 +7,7 @@ set -euo pipefail
 #   bash scripts/run_grpo_planner_alfworld.sh [extra train_grpo_planner_alfworld.py args...]
 #
 # Common overrides:
-#   WANDB=1 POLICY_GPUS=2,3,4,5,6,7 POLICY_TP=6 PHI_GPUS=0,1 PHI_TP=2 \
+#   WANDB=1 POLICY_GPUS=2,3,4,5 POLICY_TP=4 PHI_GPUS=0,1 PHI_TP=2 \
 #     bash scripts/run_grpo_planner_alfworld.sh --iterations 100
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,9 +17,9 @@ POLICY_MODEL="${POLICY_MODEL:-/home/Administrator/models/Qwen2.5-VL-7B-Instruct}
 PHI_PORT="${PHI_PORT:-8001}"
 POLICY_PORT="${POLICY_PORT:-8000}"
 PHI_GPUS="${PHI_GPUS:-0,1}"
-POLICY_GPUS="${POLICY_GPUS:-2,3,4,5,6,7}"
+POLICY_GPUS="${POLICY_GPUS:-2,3,4,5}"
 PHI_TP="${PHI_TP:-2}"
-POLICY_TP="${POLICY_TP:-6}"
+POLICY_TP="${POLICY_TP:-4}"
 PHI_GPU_MEM="${PHI_GPU_MEM:-0.90}"
 POLICY_GPU_MEM="${POLICY_GPU_MEM:-0.90}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
