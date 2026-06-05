@@ -76,6 +76,7 @@ CUDA_VISIBLE_DEVICES="${POLICY_GPUS}" vllm serve "${POLICY_MODEL}" \
 POLICY_PID=$!
 
 echo "[vllm] waiting for servers..."
+SERVERS_READY=0
 for _ in $(seq 1 180); do
     phi_ok=0
     policy_ok=0
@@ -83,10 +84,18 @@ for _ in $(seq 1 180); do
     curl -s "http://localhost:${POLICY_PORT}/health" >/dev/null 2>&1 && policy_ok=1 || true
     if [ "${phi_ok}" -eq 1 ] && [ "${policy_ok}" -eq 1 ]; then
         echo "[vllm] both servers ready."
+        SERVERS_READY=1
         break
     fi
     sleep 2
 done
+
+if [ "${SERVERS_READY}" -ne 1 ]; then
+    echo "[vllm] ERROR: servers did not become ready within timeout." >&2
+    echo "[vllm] phi health: http://localhost:${PHI_PORT}/health" >&2
+    echo "[vllm] policy health: http://localhost:${POLICY_PORT}/health" >&2
+    exit 1
+fi
 
 WANDB_ARGS=()
 if [ "${WANDB}" = "1" ]; then
@@ -109,6 +118,11 @@ python "${REPO_ROOT}/scripts/train_grpo_planner_alfworld.py" \
     --api-concurrency "${API_CONCURRENCY}" \
     --task-temperature 0.0 \
     --rollout-temperature 1.0 \
+    --model-ready-timeout "${MODEL_READY_TIMEOUT:-300}" \
+    --model-ready-interval "${MODEL_READY_INTERVAL:-2}" \
+    --policy-api-retries "${POLICY_API_RETRIES:-3}" \
+    --policy-retry-sleep "${POLICY_RETRY_SLEEP:-2}" \
+    --policy-invalid-action-retries "${POLICY_INVALID_ACTION_RETRIES:-2}" \
     --train-mode "${TRAIN_MODE:-head}" \
     --lr "${LR:-1e-5}" \
     --clip-eps "${CLIP_EPS:-0.2}" \

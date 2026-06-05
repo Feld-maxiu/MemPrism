@@ -12,11 +12,45 @@ from scripts.train_grpo_planner_alfworld import (
     action_distribution_metrics,
     compute_group_advantages,
     grpo_loss,
+    parse_task_policy_action,
     set_trainable_parameters,
+    wait_for_model_ready,
 )
 from scripts.train_memcompiler_view_planner import ViewPolicyModel
 from scripts.train_memcompiler_view_planner import save_checkpoint
 from scripts.evaluate_memcompiler_planner_alfworld import load_policy_model
+
+Image = pytest.importorskip("PIL.Image")
+
+
+class FakePolicyClient:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = 0
+
+    def chat(self, messages, temperature=0.0, max_tokens=256):
+        self.calls += 1
+        if self.responses:
+            return self.responses.pop(0)
+        return {}
+
+
+def _policy_args(**overrides):
+    values = {
+        "mock": False,
+        "vlm_image_max_side": 32,
+        "task_temperature": 0.0,
+        "max_new_tokens": 256,
+        "policy_api_retries": 2,
+        "policy_retry_sleep": 0.0,
+        "policy_invalid_action_retries": 2,
+    }
+    values.update(overrides)
+    return argparse.Namespace(**values)
+
+
+def _chat_response(text):
+    return {"choices": [{"message": {"content": text}}]}
 
 
 def test_compute_group_advantages_zeroes_constant_rewards():
@@ -97,6 +131,58 @@ def test_action_distribution_metrics_sums_to_one():
     assert pytest.approx(tau_total) == 1.0
     assert pytest.approx(sigma_total) == 1.0
     assert pytest.approx(gamma_total) == 1.0
+
+
+def test_parse_task_policy_action_retries_empty_policy_response():
+    image = Image.new("RGB", (4, 4), color="white")
+    client = FakePolicyClient([{}, _chat_response("<think>ok</think><action>look</action>")])
+
+    record = parse_task_policy_action(_policy_args(), client, "prompt", image, ["look", "inventory"])
+
+    assert client.calls == 2
+    assert record["action"] == "look"
+    assert record["parse_failed"] is False
+    assert record["api_failed"] is False
+    assert record["policy_api_retry_count"] == 1
+
+
+def test_parse_task_policy_action_retries_invalid_action_like_eval_script():
+    image = Image.new("RGB", (4, 4), color="white")
+    client = FakePolicyClient([
+        _chat_response("<think>try object</think><action>take apple</action>"),
+        _chat_response("<think>fixed</think><action>look</action>"),
+    ])
+
+    record = parse_task_policy_action(_policy_args(), client, "prompt", image, ["look"])
+
+    assert client.calls == 2
+    assert record["action"] == "look"
+    assert record["raw_action"] == "look"
+    assert record["snapped"] is False
+    assert record["parse_failed"] is False
+    assert record["invalid_action_retry_count"] == 1
+
+
+def test_wait_for_model_ready_resolves_single_available_model_id():
+    class FakeModelClient:
+        api_base = "http://localhost:8000/v1"
+
+        def __init__(self):
+            self.model_name = "configured-id"
+            self.calls = 0
+
+        def list_models(self):
+            self.calls += 1
+            if self.calls == 1:
+                return []
+            return ["served-id"]
+
+    client = FakeModelClient()
+
+    wait_for_model_ready(client, "main", timeout_sec=1.0, interval_sec=0.0)
+
+    assert client.calls == 2
+    assert client.model_name == "served-id"
 
 
 def test_grpo_checkpoint_loads_with_existing_eval_loader():

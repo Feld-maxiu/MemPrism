@@ -109,6 +109,9 @@ class TrajectoryRecord:
     valid_flags: List[float] = field(default_factory=list)
     snapped_flags: List[float] = field(default_factory=list)
     parse_failed_flags: List[float] = field(default_factory=list)
+    api_failed_flags: List[float] = field(default_factory=list)
+    policy_api_retry_counts: List[float] = field(default_factory=list)
+    invalid_action_retry_counts: List[float] = field(default_factory=list)
 
 
 class WandbLogger:
@@ -194,6 +197,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--task-temperature", type=float, default=0.0)
     parser.add_argument("--max-new-tokens", type=int, default=256)
     parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument("--model-ready-timeout", type=float, default=300.0)
+    parser.add_argument("--model-ready-interval", type=float, default=2.0)
+    parser.add_argument("--allow-unverified-models", action="store_true")
+    parser.add_argument("--policy-api-retries", type=int, default=3)
+    parser.add_argument("--policy-retry-sleep", type=float, default=2.0)
+    parser.add_argument("--policy-invalid-action-retries", type=int, default=2)
     parser.add_argument("--mock", action="store_true", help="Use fallback admissible actions instead of calling the frozen task VLM.")
 
     parser.add_argument("--phi-backend", choices=["none", "qwen", "api", "vllm"], default="vllm")
@@ -398,6 +407,9 @@ def rollout_summary_metrics(trajectories: Sequence[TrajectoryRecord], prefix: st
         ("valid_action_rate", [x for t in trajectories for x in t.valid_flags]),
         ("snapped_action_rate", [x for t in trajectories for x in t.snapped_flags]),
         ("parse_failed_rate", [x for t in trajectories for x in t.parse_failed_flags]),
+        ("policy_api_failed_rate", [x for t in trajectories for x in t.api_failed_flags]),
+        ("policy_api_retries_mean", [x for t in trajectories for x in t.policy_api_retry_counts]),
+        ("invalid_action_retries_mean", [x for t in trajectories for x in t.invalid_action_retry_counts]),
     ):
         metrics[f"{prefix}/{suffix}"] = float(np.mean(values)) if values else 0.0
     metrics.update(action_distribution_metrics([s.action_idx for s in steps], prefix))
@@ -494,6 +506,30 @@ def select_planner_action(
     return action_idx, detach_feature_row(update_features), old_logprob, ref_log_probs.squeeze(0).detach().cpu(), entropy, bool(argmax_changed)
 
 
+def chat_task_policy_with_retries(
+    args: argparse.Namespace,
+    client: VLMModelClient,
+    messages: List[Dict[str, Any]],
+) -> Tuple[str, bool, int]:
+    retries = max(0, int(getattr(args, "policy_api_retries", 0)))
+    sleep_sec = max(0.0, float(getattr(args, "policy_retry_sleep", 0.0)))
+
+    response = ""
+    for attempt in range(retries + 1):
+        result = client.chat(
+            messages,
+            temperature=args.task_temperature,
+            max_tokens=args.max_new_tokens,
+        )
+        choices = result.get("choices", [])
+        response = choices[0].get("message", {}).get("content", "") if choices else ""
+        if response.strip():
+            return response, False, attempt
+        if attempt < retries and sleep_sec > 0.0:
+            time.sleep(sleep_sec)
+    return response, True, retries
+
+
 def parse_task_policy_action(
     args: argparse.Namespace,
     client: Optional[VLMModelClient],
@@ -509,6 +545,9 @@ def parse_task_policy_action(
             "action": action,
             "snapped": False,
             "parse_failed": False,
+            "api_failed": False,
+            "policy_api_retry_count": 0,
+            "invalid_action_retry_count": 0,
             "policy_admissible_commands": list(admissible),
         }
 
@@ -517,24 +556,58 @@ def parse_task_policy_action(
         {"type": "text", "text": prompt},
         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image_b64}"}},
     ]
-    result = client.chat(
-        [{"role": "user", "content": content}],
-        temperature=args.task_temperature,
-        max_tokens=args.max_new_tokens,
-    )
-    choices = result.get("choices", [])
-    response = choices[0].get("message", {}).get("content", "") if choices else ""
+    messages = [{"role": "user", "content": content}]
+    response, api_failed, policy_api_retry_count = chat_task_policy_with_retries(args, client, messages)
     parsed = parse_prediction(response)
     parse_failed = parsed is None
     raw_action = parsed.get("action") if parsed else choose_fallback_action(admissible)
     action = snap_to_admissible(raw_action, admissible)
     snapped = action.lower() != str(raw_action).strip().lower()
+
+    invalid_action_retry_count = 0
+    max_invalid_retries = max(0, int(getattr(args, "policy_invalid_action_retries", 0)))
+    while snapped and invalid_action_retry_count < max_invalid_retries and not parse_failed:
+        invalid_action_retry_count += 1
+        admissible_list = ", ".join(admissible)
+        retry_message = (
+            f"Your previous action '{raw_action}' is not in the admissible actions list.\n"
+            f"The admissible actions are: [{admissible_list}].\n"
+            f"Please choose exactly one action from this list and output it within <action></action> tags."
+        )
+        retry_response, retry_api_failed, retry_api_retries = chat_task_policy_with_retries(
+            args,
+            client,
+            [
+                {"role": "user", "content": content},
+                {"role": "assistant", "content": response},
+                {"role": "user", "content": retry_message},
+            ],
+        )
+        policy_api_retry_count += retry_api_retries
+        if retry_api_failed:
+            api_failed = True
+            break
+        retry_parsed = parse_prediction(retry_response)
+        if retry_parsed is None:
+            break
+        retry_raw = retry_parsed.get("action", "")
+        retry_action = snap_to_admissible(retry_raw, admissible)
+        retry_snapped = retry_action.lower() != str(retry_raw).strip().lower()
+        if not retry_snapped:
+            raw_action = retry_raw
+            action = retry_action
+            snapped = False
+            response = retry_response
+            parse_failed = False
     return {
         "model_output": response,
         "raw_action": raw_action,
         "action": action,
         "snapped": snapped,
         "parse_failed": parse_failed,
+        "api_failed": api_failed,
+        "policy_api_retry_count": policy_api_retry_count,
+        "invalid_action_retry_count": invalid_action_retry_count,
         "policy_admissible_commands": list(admissible),
     }
 
@@ -712,6 +785,9 @@ def run_rollout_batch(
                         "action": fallback,
                         "snapped": False,
                         "parse_failed": True,
+                        "api_failed": True,
+                        "policy_api_retry_count": 0,
+                        "invalid_action_retry_count": 0,
                         "prompt": "",
                         "policy_admissible_commands": policy_admissible_actions(infos[env_idx].get("admissible_commands", [])),
                         "view_image_metadata": {},
@@ -747,6 +823,9 @@ def run_rollout_batch(
                     "is_action_valid": valid,
                     "snapped_action": bool(policy_record.get("snapped", False)),
                     "parse_failed": bool(policy_record.get("parse_failed", False)),
+                    "api_failed": bool(policy_record.get("api_failed", False)),
+                    "policy_api_retry_count": int(policy_record.get("policy_api_retry_count", 0)),
+                    "invalid_action_retry_count": int(policy_record.get("invalid_action_retry_count", 0)),
                     "admissible_commands": infos[env_idx].get("admissible_commands", []),
                     "policy_admissible_commands": policy_record.get("policy_admissible_commands", []),
                     "view_image_metadata": policy_record.get("view_image_metadata", {}),
@@ -756,6 +835,9 @@ def run_rollout_batch(
                 traj.valid_flags.append(float(valid))
                 traj.snapped_flags.append(float(policy_record.get("snapped", False)))
                 traj.parse_failed_flags.append(float(policy_record.get("parse_failed", False)))
+                traj.api_failed_flags.append(float(policy_record.get("api_failed", False)))
+                traj.policy_api_retry_counts.append(float(policy_record.get("policy_api_retry_count", 0)))
+                traj.invalid_action_retry_counts.append(float(policy_record.get("invalid_action_retry_count", 0)))
                 _append_step_to_stream(
                     streams[env_idx],
                     step_payload,
@@ -892,6 +974,44 @@ def make_scheduler(optimizer: torch.optim.Optimizer, args: argparse.Namespace) -
     raise ValueError(f"Unknown lr schedule: {args.lr_schedule}")
 
 
+def wait_for_model_ready(
+    client: VLMModelClient,
+    role: str,
+    timeout_sec: float,
+    interval_sec: float,
+) -> None:
+    deadline = time.time() + max(0.0, float(timeout_sec))
+    interval = max(0.0, float(interval_sec))
+
+    while True:
+        available = client.list_models()
+        if available:
+            if client.model_name in available:
+                return
+            if len(available) == 1:
+                resolved = available[0]
+                print(
+                    f"[WARN] {role} model id '{client.model_name}' not found; "
+                    f"using the only available id '{resolved}' instead."
+                )
+                client.model_name = resolved
+                return
+
+            print(f"[ERROR] {role} model id not found: {client.model_name}", file=sys.stderr)
+            print(f"[ERROR] Available model ids from {client.api_base}:", file=sys.stderr)
+            for model_id in available:
+                print(f"  - {model_id}", file=sys.stderr)
+            raise SystemExit(1)
+
+        if time.time() >= deadline:
+            raise RuntimeError(
+                f"{role} model endpoint was not ready after {timeout_sec:.1f}s: "
+                f"{client.api_base}/models"
+            )
+        if interval > 0.0:
+            time.sleep(interval)
+
+
 def prepare_runtime(args: argparse.Namespace) -> Tuple[Optional[VLMModelClient], Any, bool, Optional[ThreadPoolExecutor]]:
     alfworld_data = Path(args.alfworld_data).expanduser().resolve()
     os.environ["ALFWORLD_DATA"] = str(alfworld_data)
@@ -917,11 +1037,17 @@ def prepare_runtime(args: argparse.Namespace) -> Tuple[Optional[VLMModelClient],
     client: Optional[VLMModelClient] = None
     if not args.mock:
         client = VLMModelClient(api_base=args.api_base, model_name=args.model_name, timeout=args.timeout)
-        validate_model_id(client, "main")
+        if args.allow_unverified_models:
+            validate_model_id(client, "main")
+        else:
+            wait_for_model_ready(client, "main", args.model_ready_timeout, args.model_ready_interval)
         args.model_name = client.model_name
         if args.phi_backend in {"api", "vllm"}:
             phi_client = VLMModelClient(api_base=args.phi_api_base, model_name=args.phi_model_name, timeout=args.phi_timeout)
-            validate_model_id(phi_client, "phi")
+            if args.allow_unverified_models:
+                validate_model_id(phi_client, "phi")
+            else:
+                wait_for_model_ready(phi_client, "phi", args.model_ready_timeout, args.model_ready_interval)
             args.phi_model_name = phi_client.model_name
 
     phi_annotator, phi_enabled = _build_phi_annotator(args)
