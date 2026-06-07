@@ -193,7 +193,7 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument("--api-base", default="http://localhost:8000/v1")
     parser.add_argument("--model-name", default="/home/Administrator/models/Qwen2.5-VL-7B-Instruct")
-    parser.add_argument("--api-concurrency", type=int, default=64)
+    parser.add_argument("--api-concurrency", type=int, default=32)
     parser.add_argument("--task-temperature", type=float, default=0.0)
     parser.add_argument("--max-new-tokens", type=int, default=256)
     parser.add_argument("--timeout", type=int, default=300)

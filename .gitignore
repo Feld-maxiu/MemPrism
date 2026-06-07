@@ -1,5 +1,6 @@
 __pycache__/
 output_views*/
+.codex_tmp/
 
 # Large generated files/dirs
 checkpoints/
