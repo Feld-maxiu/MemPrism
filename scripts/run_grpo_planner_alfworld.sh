@@ -26,6 +26,10 @@ MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
 
 ALFWORLD_DATA="${ALFWORLD_DATA:-${HOME}/.cache/alfworld}"
 INIT_CKPT="${INIT_CKPT:-checkpoints/planner_alfworld_minilm_v3_cls_w8_d1_soft1_cosine50/d1_epoch_50.pt}"
+RESUME_CKPT="${RESUME_CKPT:-${RESUME_CHECKPOINT:-}}"
+REF_CKPT="${REF_CKPT:-${REF_CHECKPOINT:-}}"
+START_ITERATION="${START_ITERATION:-}"
+NO_RESUME_OPTIMIZER="${NO_RESUME_OPTIMIZER:-0}"
 OUTPUT_DIR="${OUTPUT_DIR:-checkpoints/planner_alfworld_minilm_v3_cls_w8_d1_grpo}"
 WANDB="${WANDB:-1}"
 WANDB_PROJECT="${WANDB_PROJECT:-memcompiler-view}"
@@ -102,6 +106,20 @@ if [ "${WANDB}" = "1" ]; then
     WANDB_ARGS+=(--wandb --wandb-project "${WANDB_PROJECT}" --wandb-run-name "${WANDB_RUN_NAME}")
 fi
 
+RESUME_ARGS=()
+if [ -n "${RESUME_CKPT}" ]; then
+    RESUME_ARGS+=(--resume-checkpoint "${RESUME_CKPT}")
+fi
+if [ -n "${REF_CKPT}" ]; then
+    RESUME_ARGS+=(--ref-checkpoint "${REF_CKPT}")
+fi
+if [ -n "${START_ITERATION}" ]; then
+    RESUME_ARGS+=(--start-iteration "${START_ITERATION}")
+fi
+if [ "${NO_RESUME_OPTIMIZER}" = "1" ]; then
+    RESUME_ARGS+=(--no-resume-optimizer)
+fi
+
 echo "[grpo] training sparse GRPO planner..."
 python "${REPO_ROOT}/scripts/train_grpo_planner_alfworld.py" \
     --alfworld-data "${ALFWORLD_DATA}" \
@@ -128,6 +146,7 @@ python "${REPO_ROOT}/scripts/train_grpo_planner_alfworld.py" \
     --clip-eps "${CLIP_EPS:-0.2}" \
     --kl-coef "${KL_COEF:-0.05}" \
     --entropy-coef "${ENTROPY_COEF:-0.003}" \
+    "${RESUME_ARGS[@]}" \
     "${WANDB_ARGS[@]}" \
     "$@"
 

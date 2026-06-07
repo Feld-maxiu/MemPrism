@@ -161,6 +161,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--alfworld-data", default=os.environ.get("ALFWORLD_DATA", "~/.cache/alfworld"))
     parser.add_argument("--init-checkpoint", type=Path, default=DEFAULT_D1_CHECKPOINT)
+    parser.add_argument("--resume-checkpoint", type=Path, default=None, help="GRPO checkpoint to continue the trainable planner from.")
+    parser.add_argument("--ref-checkpoint", type=Path, default=None, help="Reference policy checkpoint for KL; defaults to --init-checkpoint.")
+    parser.add_argument("--start-iteration", type=int, default=None, help="First global iteration to run when resuming; defaults to resume checkpoint epoch + 1.")
+    parser.add_argument("--no-resume-optimizer", action="store_true", help="Do not restore optimizer state from --resume-checkpoint.")
     parser.add_argument("--output-dir", type=Path, default=Path("checkpoints/planner_alfworld_grpo"))
     parser.add_argument("--iterations", type=int, default=50)
     parser.add_argument("--samples-per-iteration", type=int, default=16, help="Number of ALFWorld task groups per GRPO iteration.")
@@ -288,6 +292,107 @@ def build_model_from_checkpoint(path: Path, device: torch.device, args: argparse
     load_checkpoint(path, model)
     model.to(device)
     return model
+
+
+def checkpoint_epoch(path: Path) -> int:
+    checkpoint = load_torch(path)
+    if not isinstance(checkpoint, Mapping):
+        raise ValueError(f"Unsupported checkpoint format: {path}")
+    return int(checkpoint.get("epoch", 0) or 0)
+
+
+def resolve_policy_checkpoint_paths(args: argparse.Namespace) -> Tuple[Path, Path]:
+    model_checkpoint = Path(args.resume_checkpoint) if getattr(args, "resume_checkpoint", None) else Path(args.init_checkpoint)
+    ref_checkpoint = Path(args.ref_checkpoint) if getattr(args, "ref_checkpoint", None) else Path(args.init_checkpoint)
+    return model_checkpoint, ref_checkpoint
+
+
+def resolve_start_iteration(args: argparse.Namespace) -> int:
+    explicit = getattr(args, "start_iteration", None)
+    if explicit is not None:
+        if int(explicit) < 1:
+            raise ValueError("--start-iteration must be >= 1")
+        return int(explicit)
+    resume_checkpoint = getattr(args, "resume_checkpoint", None)
+    if resume_checkpoint:
+        return max(1, checkpoint_epoch(Path(resume_checkpoint)) + 1)
+    return 1
+
+
+def load_optimizer_state_from_checkpoint(optimizer: torch.optim.Optimizer, path: Path) -> bool:
+    checkpoint = load_torch(path)
+    if not isinstance(checkpoint, Mapping):
+        raise ValueError(f"Unsupported checkpoint format: {path}")
+    state_dict = checkpoint.get("optimizer_state_dict")
+    if not state_dict:
+        return False
+    try:
+        optimizer.load_state_dict(state_dict)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"Cannot restore optimizer state from {path}. "
+            "Use the same --train-mode as the saved run or pass --no-resume-optimizer."
+        ) from exc
+    return True
+
+
+def load_scheduler_state_from_checkpoint(scheduler: Optional[Any], path: Path) -> bool:
+    if scheduler is None:
+        return False
+    checkpoint = load_torch(path)
+    if not isinstance(checkpoint, Mapping):
+        raise ValueError(f"Unsupported checkpoint format: {path}")
+    state_dict = checkpoint.get("scheduler_state_dict")
+    if not state_dict:
+        return False
+    scheduler.load_state_dict(state_dict)
+    return True
+
+
+def load_scaler_state_from_checkpoint(scaler: Any, path: Path) -> bool:
+    if scaler is None or not hasattr(scaler, "load_state_dict"):
+        return False
+    checkpoint = load_torch(path)
+    if not isinstance(checkpoint, Mapping):
+        raise ValueError(f"Unsupported checkpoint format: {path}")
+    state_dict = checkpoint.get("scaler_state_dict")
+    if not state_dict:
+        return False
+    scaler.load_state_dict(state_dict)
+    return True
+
+
+def save_grpo_checkpoint(
+    path: Path,
+    model: nn.Module,
+    optimizer: Optional[torch.optim.Optimizer],
+    scheduler: Optional[Any],
+    scaler: Any,
+    args: argparse.Namespace,
+    iteration: int,
+    metrics: Mapping[str, float],
+) -> None:
+    save_checkpoint(path, model, optimizer, args, "grpo", iteration, metrics)
+    checkpoint = load_torch(path)
+    if not isinstance(checkpoint, dict):
+        return
+    checkpoint["scheduler_state_dict"] = scheduler.state_dict() if scheduler is not None else None
+    checkpoint["scaler_state_dict"] = scaler.state_dict() if scaler is not None and hasattr(scaler, "state_dict") else None
+    checkpoint["resume_next_iteration"] = int(iteration) + 1
+    torch.save(checkpoint, path)
+
+
+def checkpoint_metric_score(path: Path) -> Optional[float]:
+    if not path.exists():
+        return None
+    checkpoint = load_torch(path)
+    if not isinstance(checkpoint, Mapping):
+        return None
+    metrics = checkpoint.get("metrics", {}) or {}
+    for key in ("val/success", "train/success", "success_rate"):
+        if key in metrics:
+            return float(metrics[key])
+    return None
 
 
 def set_trainable_parameters(model: nn.Module, train_mode: str) -> List[Tuple[str, nn.Parameter]]:
@@ -1076,9 +1181,14 @@ def main() -> int:
     if args.save_view_dir is not None:
         args.save_view_dir.mkdir(parents=True, exist_ok=True)
 
-    model = build_model_from_checkpoint(args.init_checkpoint, device, args)
+    model_checkpoint, ref_checkpoint = resolve_policy_checkpoint_paths(args)
+    start_iteration = resolve_start_iteration(args)
+    if start_iteration > int(args.iterations):
+        raise ValueError(f"start_iteration={start_iteration} is greater than --iterations={args.iterations}")
+
+    model = build_model_from_checkpoint(model_checkpoint, device, args)
     ref_args = copy.copy(args)
-    ref_model = build_model_from_checkpoint(args.init_checkpoint, device, ref_args)
+    ref_model = build_model_from_checkpoint(ref_checkpoint, device, ref_args)
     ref_model.eval()
     for param in ref_model.parameters():
         param.requires_grad = False
@@ -1089,25 +1199,38 @@ def main() -> int:
     optimizer = torch.optim.AdamW([param for _, param in trainable], lr=args.lr, weight_decay=args.weight_decay)
     scheduler = make_scheduler(optimizer, args)
     scaler = make_grad_scaler(enabled=(args.amp == "fp16" and device.type == "cuda"))
+    optimizer_restored = False
+    scheduler_restored = False
+    scaler_restored = False
+    if args.resume_checkpoint is not None:
+        if not args.no_resume_optimizer:
+            optimizer_restored = load_optimizer_state_from_checkpoint(optimizer, args.resume_checkpoint)
+        scheduler_restored = load_scheduler_state_from_checkpoint(scheduler, args.resume_checkpoint)
+        scaler_restored = load_scaler_state_from_checkpoint(scaler, args.resume_checkpoint)
 
     logger = WandbLogger(args)
     client: Optional[VLMModelClient] = None
     executor: Optional[ThreadPoolExecutor] = None
     metrics_path = args.output_dir / "metrics.jsonl"
-    best_score: Optional[float] = None
+    best_score: Optional[float] = checkpoint_metric_score(args.output_dir / "best.pt")
     compiler = OpticCompiler()
     summarizer = EventWindowSummarizer(window_size=8, output_dim=128)
     text_encoder = MiniLMTextEncoder()
 
     print(f"device={device}, train_mode={args.train_mode}, trainable_tensors={len(trainable)}")
     print(f"init_checkpoint={args.init_checkpoint}")
+    print(f"model_checkpoint={model_checkpoint}")
+    print(f"ref_checkpoint={ref_checkpoint}")
+    print(f"resume_checkpoint={args.resume_checkpoint}")
+    print(f"start_iteration={start_iteration}, end_iteration={args.iterations}")
+    print(f"optimizer_restored={optimizer_restored}, scheduler_restored={scheduler_restored}, scaler_restored={scaler_restored}")
     print(f"output_dir={args.output_dir}")
     print(f"samples_per_iteration={args.samples_per_iteration}, group_size={args.group_size}")
     print(f"wandb={'on' if args.wandb else 'off'}")
 
     try:
         client, phi_annotator, phi_enabled, executor = prepare_runtime(args)
-        for iteration in range(1, args.iterations + 1):
+        for iteration in range(start_iteration, args.iterations + 1):
             start_time = time.time()
             train_seed = args.seed + (iteration - 1) * max(1, args.samples_per_iteration)
             trajectories = run_rollout_batch(
@@ -1139,6 +1262,7 @@ def main() -> int:
                 "iteration": float(iteration),
                 "lr": float(optimizer.param_groups[0]["lr"]),
                 "elapsed_sec": float(time.time() - start_time),
+                "resume/start_iteration": float(start_iteration),
                 **train_metrics,
                 **advantage_metrics,
                 **update_metrics,
@@ -1174,9 +1298,9 @@ def main() -> int:
 
             if best_score is None or best_candidate >= best_score:
                 best_score = best_candidate
-                save_checkpoint(args.output_dir / "best.pt", model, optimizer, args, "grpo", iteration, metrics)
+                save_grpo_checkpoint(args.output_dir / "best.pt", model, optimizer, scheduler, scaler, args, iteration, metrics)
 
-            save_checkpoint(args.output_dir / f"grpo_iter_{iteration}.pt", model, optimizer, args, "grpo", iteration, metrics)
+            save_grpo_checkpoint(args.output_dir / f"grpo_iter_{iteration}.pt", model, optimizer, scheduler, scaler, args, iteration, metrics)
             if args.save_rollouts:
                 write_jsonl(args.output_dir / f"rollouts_iter_{iteration}.jsonl", serializable_rollouts(trajectories))
             with metrics_path.open("a", encoding="utf-8") as f:
@@ -1185,7 +1309,7 @@ def main() -> int:
             if iteration % max(1, args.print_every) == 0:
                 print(json.dumps(metrics, ensure_ascii=False))
 
-        save_checkpoint(args.output_dir / "final.pt", model, optimizer, args, "grpo", args.iterations, {})
+        save_grpo_checkpoint(args.output_dir / "final.pt", model, optimizer, scheduler, scaler, args, args.iterations, {})
         write_json(args.output_dir / "run_config.json", jsonable(vars(args)))
         return 0
     finally:

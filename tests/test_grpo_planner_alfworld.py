@@ -12,6 +12,9 @@ torch = pytest.importorskip("torch")
 from scripts.train_grpo_planner_alfworld import (
     action_distribution_metrics,
     compute_group_advantages,
+    load_optimizer_state_from_checkpoint,
+    resolve_policy_checkpoint_paths,
+    resolve_start_iteration,
     grpo_loss,
     parse_task_policy_action,
     set_trainable_parameters,
@@ -200,6 +203,66 @@ def test_grpo_launcher_default_policy_tp_matches_qwen25_vl_attention_heads():
 
     assert len(policy_gpus) == policy_tp
     assert 28 % policy_tp == 0
+
+
+def test_resume_checkpoint_uses_d1_as_default_reference():
+    args = argparse.Namespace(
+        init_checkpoint=Path("checkpoints/d1.pt"),
+        resume_checkpoint=Path("checkpoints/grpo_iter_24.pt"),
+        ref_checkpoint=None,
+    )
+
+    model_path, ref_path = resolve_policy_checkpoint_paths(args)
+
+    assert model_path == Path("checkpoints/grpo_iter_24.pt")
+    assert ref_path == Path("checkpoints/d1.pt")
+
+
+def test_resume_start_iteration_comes_from_checkpoint_epoch():
+    checkpoint_dir = Path("logs") / "test_grpo_resume"
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint_path = checkpoint_dir / f"grpo_iter_epoch_{os.getpid()}.pt"
+    try:
+        torch.save({"epoch": 24}, checkpoint_path)
+        args = argparse.Namespace(resume_checkpoint=checkpoint_path, start_iteration=None)
+
+        assert resolve_start_iteration(args) == 25
+
+        args.start_iteration = 30
+        assert resolve_start_iteration(args) == 30
+    finally:
+        if checkpoint_path.exists():
+            checkpoint_path.unlink()
+
+
+def test_resume_optimizer_state_restores_saved_lr():
+    args = argparse.Namespace(
+        d_model=64,
+        obs_dim=384,
+        goal_dim=384,
+        n_heads=4,
+        n_layers=1,
+        d_feedforward=128,
+        dropout=0.1,
+    )
+    checkpoint_dir = Path("logs") / "test_grpo_resume"
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint_path = checkpoint_dir / f"grpo_iter_optimizer_{os.getpid()}.pt"
+    model = ViewPolicyModel(d_model=64, n_heads=4, n_layers=1, d_feedforward=128)
+    trainable = set_trainable_parameters(model, "head")
+    optimizer = torch.optim.AdamW([param for _, param in trainable], lr=1e-4)
+    try:
+        save_checkpoint(checkpoint_path, model, optimizer, args, "grpo", 24, {"train/success": 0.5})
+
+        resumed_model = ViewPolicyModel(d_model=64, n_heads=4, n_layers=1, d_feedforward=128)
+        resumed_trainable = set_trainable_parameters(resumed_model, "head")
+        resumed_optimizer = torch.optim.AdamW([param for _, param in resumed_trainable], lr=1e-5)
+
+        assert load_optimizer_state_from_checkpoint(resumed_optimizer, checkpoint_path)
+        assert resumed_optimizer.param_groups[0]["lr"] == pytest.approx(1e-4)
+    finally:
+        if checkpoint_path.exists():
+            checkpoint_path.unlink()
 
 
 def test_grpo_checkpoint_loads_with_existing_eval_loader():
