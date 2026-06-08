@@ -30,16 +30,27 @@ RESUME_CKPT="${RESUME_CKPT:-${RESUME_CHECKPOINT:-}}"
 REF_CKPT="${REF_CKPT:-${REF_CHECKPOINT:-}}"
 START_ITERATION="${START_ITERATION:-}"
 NO_RESUME_OPTIMIZER="${NO_RESUME_OPTIMIZER:-0}"
-OUTPUT_DIR="${OUTPUT_DIR:-checkpoints/planner_alfworld_minilm_v3_cls_w8_d1_grpo}"
+OUTPUT_DIR="${OUTPUT_DIR:-checkpoints/planner_alfworld_minilm_v3_cls_w8_d1_grpo_dynamic_planner}"
 WANDB="${WANDB:-1}"
 WANDB_PROJECT="${WANDB_PROJECT:-memcompiler-view}"
-WANDB_RUN_NAME="${WANDB_RUN_NAME:-planner-alfworld-grpo-d1}"
+WANDB_RUN_NAME="${WANDB_RUN_NAME:-planner-grpo-d1-dynamic-planner}"
 
 SAMPLES_PER_ITERATION="${SAMPLES_PER_ITERATION:-16}"
 GROUP_SIZE="${GROUP_SIZE:-8}"
 MAX_STEPS="${MAX_STEPS:-50}"
 API_CONCURRENCY="${API_CONCURRENCY:-32}"
-ITERATIONS="${ITERATIONS:-50}"
+ITERATIONS="${ITERATIONS:-100}"
+TRAIN_MODE="${TRAIN_MODE:-planner}"
+LR="${LR:-5e-6}"
+KL_COEF="${KL_COEF:-0.02}"
+ENTROPY_COEF="${ENTROPY_COEF:-0.001}"
+UPDATE_EPOCHS="${UPDATE_EPOCHS:-2}"
+VAL_EVERY="${VAL_EVERY:-5}"
+VAL_GAMES="${VAL_GAMES:-140}"
+VAL_SPLIT="${VAL_SPLIT:-eval_in_distribution}"
+DYNAMIC_GROUP_FILTER="${DYNAMIC_GROUP_FILTER:-1}"
+MIXED_GROUP_MAX_BATCHES="${MIXED_GROUP_MAX_BATCHES:-4}"
+MIXED_GROUP_MIN_STD="${MIXED_GROUP_MIN_STD:-1e-8}"
 
 export PYTHONPATH="${REPO_ROOT}:${REPO_ROOT}/agent_system/environments/env_package/alfworld:${PYTHONPATH:-}"
 export ALFWORLD_DATA
@@ -120,6 +131,11 @@ if [ "${NO_RESUME_OPTIMIZER}" = "1" ]; then
     RESUME_ARGS+=(--no-resume-optimizer)
 fi
 
+FILTER_ARGS=()
+if [ "${DYNAMIC_GROUP_FILTER}" = "1" ]; then
+    FILTER_ARGS+=(--dynamic-group-filter)
+fi
+
 echo "[grpo] training sparse GRPO planner..."
 python "${REPO_ROOT}/scripts/train_grpo_planner_alfworld.py" \
     --alfworld-data "${ALFWORLD_DATA}" \
@@ -141,11 +157,18 @@ python "${REPO_ROOT}/scripts/train_grpo_planner_alfworld.py" \
     --policy-api-retries "${POLICY_API_RETRIES:-3}" \
     --policy-retry-sleep "${POLICY_RETRY_SLEEP:-2}" \
     --policy-invalid-action-retries "${POLICY_INVALID_ACTION_RETRIES:-2}" \
-    --train-mode "${TRAIN_MODE:-head}" \
-    --lr "${LR:-1e-5}" \
+    --train-mode "${TRAIN_MODE}" \
+    --lr "${LR}" \
     --clip-eps "${CLIP_EPS:-0.2}" \
-    --kl-coef "${KL_COEF:-0.05}" \
-    --entropy-coef "${ENTROPY_COEF:-0.003}" \
+    --kl-coef "${KL_COEF}" \
+    --entropy-coef "${ENTROPY_COEF}" \
+    --update-epochs "${UPDATE_EPOCHS}" \
+    --val-every "${VAL_EVERY}" \
+    --val-games "${VAL_GAMES}" \
+    --val-split "${VAL_SPLIT}" \
+    --mixed-group-max-batches "${MIXED_GROUP_MAX_BATCHES}" \
+    --mixed-group-min-std "${MIXED_GROUP_MIN_STD}" \
+    "${FILTER_ARGS[@]}" \
     "${RESUME_ARGS[@]}" \
     "${WANDB_ARGS[@]}" \
     "$@"

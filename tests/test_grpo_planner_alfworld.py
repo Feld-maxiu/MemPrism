@@ -10,6 +10,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from scripts.train_grpo_planner_alfworld import (
+    TrajectoryRecord,
     action_distribution_metrics,
     compute_group_advantages,
     load_optimizer_state_from_checkpoint,
@@ -17,6 +18,7 @@ from scripts.train_grpo_planner_alfworld import (
     resolve_start_iteration,
     grpo_loss,
     parse_task_policy_action,
+    select_mixed_reward_groups,
     set_trainable_parameters,
     wait_for_model_ready,
 )
@@ -63,6 +65,20 @@ def _shell_default(script_text: str, name: str) -> str:
     return match.group(1)
 
 
+def _traj(group_id: int, group_slot: int, reward: float) -> TrajectoryRecord:
+    return TrajectoryRecord(
+        trajectory_id=f"g{group_id}_{group_slot}",
+        group_id=group_id,
+        group_slot=group_slot,
+        gamefile=f"game_{group_id}",
+        task_type="pick_and_place",
+        goal="test goal",
+        split="train",
+        reward=reward,
+        won=bool(reward > 0.0),
+    )
+
+
 def test_compute_group_advantages_zeroes_constant_rewards():
     rewards = [0.0, 0.0, 0.0, 0.0]
 
@@ -79,6 +95,27 @@ def test_compute_group_advantages_normalizes_mixed_rewards():
     assert pytest.approx(sum(advantages), abs=1e-6) == 0.0
     assert advantages[0] < 0.0
     assert advantages[1] > 0.0
+
+
+def test_select_mixed_reward_groups_filters_constant_groups_and_caps_target():
+    trajectories = [
+        _traj(0, 0, 0.0),
+        _traj(0, 1, 0.0),
+        _traj(1, 0, 0.0),
+        _traj(1, 1, 1.0),
+        _traj(2, 0, 1.0),
+        _traj(2, 1, 1.0),
+        _traj(3, 0, 0.0),
+        _traj(3, 1, 1.0),
+    ]
+
+    selected, metrics = select_mixed_reward_groups(trajectories, group_size=2, target_groups=1)
+
+    assert {traj.group_id for traj in selected} == {1}
+    assert metrics["candidate_groups"] == 4.0
+    assert metrics["mixed_groups"] == 2.0
+    assert metrics["selected_groups"] == 1.0
+    assert metrics["skipped_constant_groups"] == 2.0
 
 
 def test_grpo_loss_has_finite_components_and_backward():
@@ -203,6 +240,20 @@ def test_grpo_launcher_default_policy_tp_matches_qwen25_vl_attention_heads():
 
     assert len(policy_gpus) == policy_tp
     assert 28 % policy_tp == 0
+
+
+def test_grpo_launcher_defaults_to_dynamic_planner_experiment():
+    script = Path("scripts/run_grpo_planner_alfworld.sh").read_text(encoding="utf-8")
+
+    assert _shell_default(script, "ITERATIONS") == "100"
+    assert _shell_default(script, "TRAIN_MODE") == "planner"
+    assert _shell_default(script, "LR") == "5e-6"
+    assert _shell_default(script, "KL_COEF") == "0.02"
+    assert _shell_default(script, "ENTROPY_COEF") == "0.001"
+    assert _shell_default(script, "UPDATE_EPOCHS") == "2"
+    assert _shell_default(script, "VAL_GAMES") == "140"
+    assert _shell_default(script, "DYNAMIC_GROUP_FILTER") == "1"
+    assert "--dynamic-group-filter" in script
 
 
 def test_resume_checkpoint_uses_d1_as_default_reference():

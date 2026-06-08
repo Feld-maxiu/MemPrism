@@ -173,6 +173,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--success-reward", type=float, default=1.0)
     parser.add_argument("--advantage-eps", type=float, default=1e-8)
     parser.add_argument("--group-mismatch", choices=["error", "skip"], default="error")
+    parser.add_argument("--dynamic-group-filter", action="store_true", help="Keep only reward-mixed groups for GRPO updates, resampling rollout batches until enough are collected.")
+    parser.add_argument("--mixed-group-max-batches", type=int, default=4, help="Maximum rollout batches to try per iteration when --dynamic-group-filter is enabled.")
+    parser.add_argument("--mixed-group-min-std", type=float, default=1e-8, help="Minimum within-group reward std required to keep a group.")
 
     parser.add_argument("--train-mode", choices=["head", "encoder_head", "planner"], default="head")
     parser.add_argument("--lr", type=float, default=1e-5)
@@ -541,6 +544,74 @@ def apply_group_advantages(trajectories: Sequence[TrajectoryRecord], eps: float)
         "train/group_reward_std": float(np.mean(reward_stds)) if reward_stds else 0.0,
         "train/nonzero_advantage_rate": float(nonzero / denom),
     }
+
+
+def group_trajectories_by_id(trajectories: Sequence[TrajectoryRecord]) -> Dict[int, List[TrajectoryRecord]]:
+    grouped: Dict[int, List[TrajectoryRecord]] = defaultdict(list)
+    for traj in trajectories:
+        grouped[int(traj.group_id)].append(traj)
+    return grouped
+
+
+def reward_std_for_group(group: Sequence[TrajectoryRecord]) -> float:
+    rewards = [float(traj.reward) for traj in group]
+    return float(np.std(rewards)) if rewards else 0.0
+
+
+def select_mixed_reward_groups(
+    trajectories: Sequence[TrajectoryRecord],
+    group_size: int,
+    *,
+    target_groups: Optional[int] = None,
+    min_std: float = 1e-8,
+) -> Tuple[List[TrajectoryRecord], Dict[str, float]]:
+    grouped = group_trajectories_by_id(trajectories)
+    selected: List[TrajectoryRecord] = []
+    candidate_groups = 0
+    mixed_groups = 0
+    selected_groups = 0
+    skipped_constant_groups = 0
+    skipped_incomplete_groups = 0
+    target = None if target_groups is None else max(0, int(target_groups))
+
+    for group_id in sorted(grouped):
+        group = grouped[group_id]
+        if len(group) != int(group_size):
+            skipped_incomplete_groups += 1
+            continue
+        candidate_groups += 1
+        if reward_std_for_group(group) <= float(min_std):
+            skipped_constant_groups += 1
+            continue
+        mixed_groups += 1
+        if target is None or selected_groups < target:
+            selected.extend(group)
+            selected_groups += 1
+
+    metrics = {
+        "candidate_groups": float(candidate_groups),
+        "mixed_groups": float(mixed_groups),
+        "selected_groups": float(selected_groups),
+        "skipped_constant_groups": float(skipped_constant_groups),
+        "skipped_incomplete_groups": float(skipped_incomplete_groups),
+    }
+    return selected, metrics
+
+
+def offset_trajectory_group_ids(trajectories: Sequence[TrajectoryRecord], group_offset: int) -> None:
+    if int(group_offset) == 0:
+        return
+    for traj in trajectories:
+        new_group_id = int(traj.group_id) + int(group_offset)
+        traj.group_id = new_group_id
+        for step in traj.steps:
+            step.group_id = new_group_id
+
+
+def next_group_offset(trajectories: Sequence[TrajectoryRecord]) -> int:
+    if not trajectories:
+        return 0
+    return max(int(traj.group_id) for traj in trajectories) + 1
 
 
 def _global_stats_tensor(stream: EventStream) -> torch.Tensor:
@@ -965,6 +1036,134 @@ def run_rollout_batch(
         manager.close()
 
 
+def collect_training_rollouts(
+    args: argparse.Namespace,
+    model: ViewPolicyModel,
+    ref_model: ViewPolicyModel,
+    client: Optional[VLMModelClient],
+    compiler: OpticCompiler,
+    summarizer: EventWindowSummarizer,
+    text_encoder: MiniLMTextEncoder,
+    device: torch.device,
+    *,
+    iteration: int,
+    seed: int,
+    phi_annotator: Any = None,
+    phi_enabled: bool = False,
+    executor: Optional[ThreadPoolExecutor] = None,
+) -> Tuple[List[TrajectoryRecord], Dict[str, float]]:
+    if not args.dynamic_group_filter:
+        trajectories = run_rollout_batch(
+            args,
+            model,
+            ref_model,
+            client,
+            compiler,
+            summarizer,
+            text_encoder,
+            device,
+            iteration=iteration,
+            split="train",
+            samples=args.samples_per_iteration,
+            group_size=args.group_size,
+            greedy_planner=False,
+            seed=seed,
+            phi_annotator=phi_annotator,
+            phi_enabled=phi_enabled,
+            executor=executor,
+        )
+        return trajectories, {"train/filter_enabled": 0.0}
+
+    target_groups = max(1, int(args.samples_per_iteration))
+    group_size = max(1, int(args.group_size))
+    max_batches = max(1, int(args.mixed_group_max_batches))
+    batch_samples = max(1, int(args.samples_per_iteration))
+
+    kept: List[TrajectoryRecord] = []
+    first_batch: List[TrajectoryRecord] = []
+    group_offset = 0
+    candidate_groups = 0.0
+    mixed_groups = 0.0
+    selected_groups = 0.0
+    skipped_constant_groups = 0.0
+    skipped_incomplete_groups = 0.0
+    raw_episodes = 0
+    raw_wins: List[float] = []
+    batches_run = 0
+
+    for batch_idx in range(max_batches):
+        batch_seed = int(seed) + batch_idx * batch_samples
+        batch = run_rollout_batch(
+            args,
+            model,
+            ref_model,
+            client,
+            compiler,
+            summarizer,
+            text_encoder,
+            device,
+            iteration=iteration,
+            split="train",
+            samples=batch_samples,
+            group_size=group_size,
+            greedy_planner=False,
+            seed=batch_seed,
+            phi_annotator=phi_annotator,
+            phi_enabled=phi_enabled,
+            executor=executor,
+        )
+        batches_run += 1
+        if not first_batch:
+            first_batch = list(batch)
+
+        offset_trajectory_group_ids(batch, group_offset)
+        group_offset += next_group_offset(batch)
+        raw_episodes += len(batch)
+        raw_wins.extend(float(traj.won) for traj in batch)
+
+        remaining_groups = target_groups - int(selected_groups)
+        selected, stats = select_mixed_reward_groups(
+            batch,
+            group_size,
+            target_groups=remaining_groups,
+            min_std=args.mixed_group_min_std,
+        )
+        kept.extend(selected)
+        candidate_groups += stats["candidate_groups"]
+        mixed_groups += stats["mixed_groups"]
+        selected_groups += stats["selected_groups"]
+        skipped_constant_groups += stats["skipped_constant_groups"]
+        skipped_incomplete_groups += stats["skipped_incomplete_groups"]
+
+        if selected_groups >= target_groups:
+            break
+
+    fallback_used = 0.0
+    if kept:
+        trajectories = kept
+    else:
+        trajectories = first_batch
+        fallback_used = 1.0
+
+    kept_wins = [float(traj.won) for traj in trajectories]
+    metrics = {
+        "train/filter_enabled": 1.0,
+        "train/filter_batches": float(batches_run),
+        "train/filter_target_groups": float(target_groups),
+        "train/filter_candidate_groups": float(candidate_groups),
+        "train/filter_mixed_groups": float(mixed_groups),
+        "train/filter_selected_groups": float(selected_groups),
+        "train/filter_skipped_constant_groups": float(skipped_constant_groups),
+        "train/filter_skipped_incomplete_groups": float(skipped_incomplete_groups),
+        "train/filter_raw_episodes": float(raw_episodes),
+        "train/filter_kept_episodes": float(len(trajectories)),
+        "train/filter_raw_success": float(np.mean(raw_wins)) if raw_wins else 0.0,
+        "train/filter_kept_success": float(np.mean(kept_wins)) if kept_wins else 0.0,
+        "train/filter_fallback_used": fallback_used,
+    }
+    return trajectories, metrics
+
+
 def serializable_rollouts(trajectories: Sequence[TrajectoryRecord]) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for traj in trajectories:
@@ -1233,7 +1432,7 @@ def main() -> int:
         for iteration in range(start_iteration, args.iterations + 1):
             start_time = time.time()
             train_seed = args.seed + (iteration - 1) * max(1, args.samples_per_iteration)
-            trajectories = run_rollout_batch(
+            trajectories, filter_metrics = collect_training_rollouts(
                 args,
                 model,
                 ref_model,
@@ -1243,10 +1442,6 @@ def main() -> int:
                 text_encoder,
                 device,
                 iteration=iteration,
-                split="train",
-                samples=args.samples_per_iteration,
-                group_size=args.group_size,
-                greedy_planner=False,
                 seed=train_seed,
                 phi_annotator=phi_annotator,
                 phi_enabled=phi_enabled,
@@ -1263,6 +1458,7 @@ def main() -> int:
                 "lr": float(optimizer.param_groups[0]["lr"]),
                 "elapsed_sec": float(time.time() - start_time),
                 "resume/start_iteration": float(start_iteration),
+                **filter_metrics,
                 **train_metrics,
                 **advantage_metrics,
                 **update_metrics,
