@@ -14,6 +14,8 @@
 
 """Tests for view_planner: encoder, planner, training components."""
 
+from pathlib import Path
+
 import pytest
 import torch
 
@@ -163,6 +165,26 @@ class TestEncoder:
         vec = encoder.encode(value)
         assert vec.shape == (384,)
         assert vec.dtype == torch.float32
+
+    def test_minilm_text_encoder_prefers_direct_local_repo_folder(self, monkeypatch):
+        monkeypatch.setattr("agent_system.view_planner.encoder.SentenceTransformer", FakeSentenceTransformer)
+        base_dir = Path("logs") / "test_minilm_local_repo"
+        local_model = base_dir / "sentence-transformers" / "all-MiniLM-L6-v2"
+        local_model.mkdir(parents=True, exist_ok=True)
+        try:
+            (local_model / "config.json").write_text("{}", encoding="utf-8")
+            encoder = MiniLMTextEncoder(
+                model_name=DEFAULT_MINILM_MODEL_NAME,
+                cache_folder=str(base_dir),
+            )
+            assert Path(encoder.model.model_name).resolve() == local_model.resolve()
+        finally:
+            config_path = local_model / "config.json"
+            if config_path.exists():
+                config_path.unlink()
+            for path in [local_model, local_model.parent, local_model.parent.parent]:
+                if path.exists():
+                    path.rmdir()
 
     def test_view_encoder_forward(self):
         encoder = ViewEncoder(d_model=256, n_heads=4, n_layers=2)

@@ -69,21 +69,40 @@ class MiniLMTextEncoder:
         self.model_name = model_name
         self.normalize_embeddings = normalize_embeddings
 
-        model_slug = model_name.replace("/", "--")
-        snapshot_base = _os.path.join(cache_folder, f"models--{model_slug}", "snapshots")
         local_path = None
-        if _os.path.isdir(snapshot_base):
-            snapshots = sorted(_os.listdir(snapshot_base))
-            for snap in reversed(snapshots):
-                snap_path = _os.path.join(snapshot_base, snap)
-                if _os.path.isdir(snap_path) and _os.path.isfile(_os.path.join(snap_path, "config.json")):
-                    local_path = snap_path
-                    break
+        model_name = _os.path.expanduser(model_name)
+        cache_folder = _os.path.expanduser(cache_folder)
+
+        def _is_model_dir(path: str) -> bool:
+            return _os.path.isdir(path) and _os.path.isfile(_os.path.join(path, "config.json"))
+
+        # Prefer an explicit local model directory when one is provided.
+        if _is_model_dir(model_name):
+            local_path = model_name
+
+        # Next support repo-like local folders such as
+        # /home/Administrator/models/sentence-transformers/all-MiniLM-L6-v2.
+        if local_path is None:
+            direct_local = _os.path.join(cache_folder, self.model_name)
+            if _is_model_dir(direct_local):
+                local_path = direct_local
+
+        # Finally, fall back to the Hugging Face snapshot cache layout.
+        if local_path is None:
+            model_slug = self.model_name.replace("/", "--")
+            snapshot_base = _os.path.join(cache_folder, f"models--{model_slug}", "snapshots")
+            if _os.path.isdir(snapshot_base):
+                snapshots = sorted(_os.listdir(snapshot_base))
+                for snap in reversed(snapshots):
+                    snap_path = _os.path.join(snapshot_base, snap)
+                    if _is_model_dir(snap_path):
+                        local_path = snap_path
+                        break
 
         if local_path is not None:
             self.model = SentenceTransformer(local_path, device=device)
         else:
-            self.model = SentenceTransformer(model_name, device=device, cache_folder=cache_folder)
+            self.model = SentenceTransformer(self.model_name, device=device, cache_folder=cache_folder)
         self.model.max_seq_length = max_seq_length
         self.model.eval()
         self.embedding_dim = int(self.model.get_embedding_dimension())
