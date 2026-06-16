@@ -52,6 +52,7 @@ from scripts.evaluate_gpt_reference_policy_alfworld import (  # noqa: E402
 from scripts.evaluate_memcompiler_planner_alfworld import (  # noqa: E402
     build_view_prompt,
     policy_admissible_actions,
+    response_usage_int,
     render_planner_view,
     save_view_image,
 )
@@ -502,6 +503,17 @@ def rollout_summary_metrics(trajectories: Sequence[TrajectoryRecord], prefix: st
     rewards = [float(t.reward) for t in trajectories]
     wins = [float(t.won) for t in trajectories]
     steps = [step for traj in trajectories for step in traj.steps]
+    public_steps = [step for traj in trajectories for step in traj.public_steps]
+    prompt_tokens_per_step = [
+        float(step["policy_prompt_tokens"])
+        for step in public_steps
+        if step.get("policy_prompt_tokens") is not None
+    ]
+    prompt_token_calls = [
+        float(step["policy_prompt_token_calls"])
+        for step in public_steps
+        if step.get("policy_prompt_token_calls") is not None
+    ]
     metrics: Dict[str, float] = {
         f"{prefix}/episodes": float(len(trajectories)),
         f"{prefix}/success": float(np.mean(wins)) if wins else 0.0,
@@ -510,6 +522,16 @@ def rollout_summary_metrics(trajectories: Sequence[TrajectoryRecord], prefix: st
         f"{prefix}/num_steps_mean": float(np.mean([t.num_steps for t in trajectories])) if trajectories else 0.0,
         f"{prefix}/argmax_changed_rate": float(np.mean([s.argmax_changed for s in steps])) if steps else 0.0,
         f"{prefix}/rollout_entropy": float(np.mean([s.rollout_entropy for s in steps])) if steps else 0.0,
+        f"{prefix}/policy_prompt_tokens_total": float(np.sum(prompt_tokens_per_step)) if prompt_tokens_per_step else 0.0,
+        f"{prefix}/policy_prompt_tokens_step_count": int(len(prompt_tokens_per_step)),
+        f"{prefix}/policy_prompt_tokens_per_step_mean": (
+            float(np.mean(prompt_tokens_per_step)) if prompt_tokens_per_step else 0.0
+        ),
+        f"{prefix}/policy_prompt_tokens_per_call_mean": (
+            float(np.sum(prompt_tokens_per_step) / max(np.sum(prompt_token_calls), 1.0))
+            if prompt_tokens_per_step and prompt_token_calls
+            else 0.0
+        ),
     }
     for suffix, values in (
         ("valid_action_rate", [x for t in trajectories for x in t.valid_flags]),
@@ -686,24 +708,28 @@ def chat_task_policy_with_retries(
     args: argparse.Namespace,
     client: VLMModelClient,
     messages: List[Dict[str, Any]],
-) -> Tuple[str, bool, int]:
+) -> Tuple[str, bool, int, Optional[int]]:
     retries = max(0, int(getattr(args, "policy_api_retries", 0)))
     sleep_sec = max(0.0, float(getattr(args, "policy_retry_sleep", 0.0)))
 
     response = ""
+    prompt_tokens: Optional[int] = None
     for attempt in range(retries + 1):
         result = client.chat(
             messages,
             temperature=args.task_temperature,
             max_tokens=args.max_new_tokens,
         )
+        result_prompt_tokens = response_usage_int(result, "prompt_tokens")
+        if prompt_tokens is None and result_prompt_tokens is not None:
+            prompt_tokens = result_prompt_tokens
         choices = result.get("choices", [])
         response = choices[0].get("message", {}).get("content", "") if choices else ""
         if response.strip():
-            return response, False, attempt
+            return response, False, attempt, prompt_tokens
         if attempt < retries and sleep_sec > 0.0:
             time.sleep(sleep_sec)
-    return response, True, retries
+    return response, True, retries, prompt_tokens
 
 
 def parse_task_policy_action(
@@ -724,6 +750,8 @@ def parse_task_policy_action(
             "api_failed": False,
             "policy_api_retry_count": 0,
             "invalid_action_retry_count": 0,
+            "policy_prompt_tokens": None,
+            "policy_prompt_token_calls": None,
             "policy_admissible_commands": list(admissible),
         }
 
@@ -733,7 +761,7 @@ def parse_task_policy_action(
         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image_b64}"}},
     ]
     messages = [{"role": "user", "content": content}]
-    response, api_failed, policy_api_retry_count = chat_task_policy_with_retries(args, client, messages)
+    response, api_failed, policy_api_retry_count, prompt_tokens = chat_task_policy_with_retries(args, client, messages)
     parsed = parse_prediction(response)
     parse_failed = parsed is None
     raw_action = parsed.get("action") if parsed else choose_fallback_action(admissible)
@@ -750,7 +778,7 @@ def parse_task_policy_action(
             f"The admissible actions are: [{admissible_list}].\n"
             f"Please choose exactly one action from this list and output it within <action></action> tags."
         )
-        retry_response, retry_api_failed, retry_api_retries = chat_task_policy_with_retries(
+        retry_response, retry_api_failed, retry_api_retries, _retry_prompt_tokens = chat_task_policy_with_retries(
             args,
             client,
             [
@@ -784,6 +812,8 @@ def parse_task_policy_action(
         "api_failed": api_failed,
         "policy_api_retry_count": policy_api_retry_count,
         "invalid_action_retry_count": invalid_action_retry_count,
+        "policy_prompt_tokens": int(prompt_tokens) if prompt_tokens is not None else None,
+        "policy_prompt_token_calls": 1 if prompt_tokens is not None else None,
         "policy_admissible_commands": list(admissible),
     }
 
@@ -964,6 +994,8 @@ def run_rollout_batch(
                         "api_failed": True,
                         "policy_api_retry_count": 0,
                         "invalid_action_retry_count": 0,
+                        "policy_prompt_tokens": None,
+                        "policy_prompt_token_calls": None,
                         "prompt": "",
                         "policy_admissible_commands": policy_admissible_actions(infos[env_idx].get("admissible_commands", [])),
                         "view_image_metadata": {},
@@ -1002,6 +1034,8 @@ def run_rollout_batch(
                     "api_failed": bool(policy_record.get("api_failed", False)),
                     "policy_api_retry_count": int(policy_record.get("policy_api_retry_count", 0)),
                     "invalid_action_retry_count": int(policy_record.get("invalid_action_retry_count", 0)),
+                    "policy_prompt_tokens": policy_record.get("policy_prompt_tokens"),
+                    "policy_prompt_token_calls": policy_record.get("policy_prompt_token_calls"),
                     "admissible_commands": infos[env_idx].get("admissible_commands", []),
                     "policy_admissible_commands": policy_record.get("policy_admissible_commands", []),
                     "view_image_metadata": policy_record.get("view_image_metadata", {}),

@@ -18,6 +18,7 @@ from scripts.train_grpo_planner_alfworld import (
     resolve_start_iteration,
     grpo_loss,
     parse_task_policy_action,
+    rollout_summary_metrics,
     select_mixed_reward_groups,
     set_trainable_parameters,
     wait_for_model_ready,
@@ -55,8 +56,11 @@ def _policy_args(**overrides):
     return argparse.Namespace(**values)
 
 
-def _chat_response(text):
-    return {"choices": [{"message": {"content": text}}]}
+def _chat_response(text, prompt_tokens=None):
+    response = {"choices": [{"message": {"content": text}}]}
+    if prompt_tokens is not None:
+        response["usage"] = {"prompt_tokens": prompt_tokens}
+    return response
 
 
 def _shell_default(script_text: str, name: str) -> str:
@@ -196,8 +200,8 @@ def test_parse_task_policy_action_retries_empty_policy_response():
 def test_parse_task_policy_action_retries_invalid_action_like_eval_script():
     image = Image.new("RGB", (4, 4), color="white")
     client = FakePolicyClient([
-        _chat_response("<think>try object</think><action>take apple</action>"),
-        _chat_response("<think>fixed</think><action>look</action>"),
+        _chat_response("<think>try object</think><action>take apple</action>", prompt_tokens=100),
+        _chat_response("<think>fixed</think><action>look</action>", prompt_tokens=999),
     ])
 
     record = parse_task_policy_action(_policy_args(), client, "prompt", image, ["look"])
@@ -208,6 +212,24 @@ def test_parse_task_policy_action_retries_invalid_action_like_eval_script():
     assert record["snapped"] is False
     assert record["parse_failed"] is False
     assert record["invalid_action_retry_count"] == 1
+    assert record["policy_prompt_tokens"] == 100
+    assert record["policy_prompt_token_calls"] == 1
+
+
+def test_rollout_summary_metrics_reports_initial_policy_prompt_tokens_only():
+    traj = _traj(0, 0, 1.0)
+    traj.public_steps = [
+        {"policy_prompt_tokens": 100, "policy_prompt_token_calls": 1},
+        {"policy_prompt_tokens": 150, "policy_prompt_token_calls": 1},
+        {"policy_prompt_tokens": None, "policy_prompt_token_calls": None},
+    ]
+
+    metrics = rollout_summary_metrics([traj], "val")
+
+    assert metrics["val/policy_prompt_tokens_total"] == pytest.approx(250.0)
+    assert metrics["val/policy_prompt_tokens_step_count"] == 2
+    assert metrics["val/policy_prompt_tokens_per_step_mean"] == pytest.approx(125.0)
+    assert metrics["val/policy_prompt_tokens_per_call_mean"] == pytest.approx(125.0)
 
 
 def test_wait_for_model_ready_resolves_single_available_model_id():

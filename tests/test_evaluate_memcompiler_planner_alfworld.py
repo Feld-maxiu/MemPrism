@@ -69,4 +69,10 @@ def test_checkpoint_range_eval_launcher_defaults_to_71_79():
 
     assert 'START_ITER="${START_ITER:-71}"' in script
     assert 'END_ITER="${END_ITER:-79}"' in script
-    assert "policy_prompt_tokens_per_step_mean" in script
+    assert 'VAL_GAMES="${VAL_GAMES:-140}"' in script
+    assert "evaluate_grpo_checkpoints_like_train.py" in script
+    assert "evaluate_memcompiler_planner_alfworld.py" not in script
+    eval_script = Path("scripts/evaluate_grpo_checkpoints_like_train.py").read_text(encoding="utf-8")
+    assert "run_rollout_batch" in eval_script
+    assert "rollout_summary_metrics" in eval_script
+    assert "policy_prompt_tokens_per_step_mean" in eval_script
