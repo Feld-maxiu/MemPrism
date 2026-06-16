@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 8xA100-friendly launcher for sparse GRPO planner training.
+# 4xA100-friendly launcher for sparse GRPO planner training.
 #
 # Usage:
 #   bash scripts/run_grpo_planner_alfworld.sh [extra train_grpo_planner_alfworld.py args...]
 #
 # Common overrides:
-#   WANDB=1 POLICY_GPUS=2,3,4,5 POLICY_TP=4 PHI_GPUS=0,1 PHI_TP=2 \
+#   WANDB=1 POLICY_GPUS=1,2 POLICY_TP=2 PHI_GPUS=0 PHI_TP=1 TRAIN_DEVICE=cuda:3 \
 #     bash scripts/run_grpo_planner_alfworld.sh --iterations 100
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,10 +16,10 @@ PHI_MODEL="${PHI_MODEL:-/home/Administrator/models/Qwen3-VL-2B-Instruct}"
 POLICY_MODEL="${POLICY_MODEL:-/home/Administrator/models/Qwen2.5-VL-7B-Instruct}"
 PHI_PORT="${PHI_PORT:-8001}"
 POLICY_PORT="${POLICY_PORT:-8000}"
-PHI_GPUS="${PHI_GPUS:-0,1}"
-POLICY_GPUS="${POLICY_GPUS:-2,3,4,5}"
-PHI_TP="${PHI_TP:-2}"
-POLICY_TP="${POLICY_TP:-4}"
+PHI_GPUS="${PHI_GPUS:-0}"
+POLICY_GPUS="${POLICY_GPUS:-1,2}"
+PHI_TP="${PHI_TP:-1}"
+POLICY_TP="${POLICY_TP:-2}"
 PHI_GPU_MEM="${PHI_GPU_MEM:-0.90}"
 POLICY_GPU_MEM="${POLICY_GPU_MEM:-0.90}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
@@ -30,25 +30,26 @@ RESUME_CKPT="${RESUME_CKPT:-${RESUME_CHECKPOINT:-}}"
 REF_CKPT="${REF_CKPT:-${REF_CHECKPOINT:-}}"
 START_ITERATION="${START_ITERATION:-}"
 NO_RESUME_OPTIMIZER="${NO_RESUME_OPTIMIZER:-0}"
-OUTPUT_DIR="${OUTPUT_DIR:-checkpoints/planner_alfworld_minilm_v3_cls_w8_d1_grpo_dynamic_planner}"
+OUTPUT_DIR="${OUTPUT_DIR:-checkpoints/planner_alfworld_minilm_v3_cls_w8_d1_grpo_planner_kl02_lr3e6_g16_ent003}"
 WANDB="${WANDB:-1}"
 WANDB_PROJECT="${WANDB_PROJECT:-memcompiler-view}"
-WANDB_RUN_NAME="${WANDB_RUN_NAME:-planner-grpo-d1-dynamic-planner}"
+WANDB_RUN_NAME="${WANDB_RUN_NAME:-planner-grpo-d1-planner-kl02-lr3e6-g16-ent003}"
 
-SAMPLES_PER_ITERATION="${SAMPLES_PER_ITERATION:-16}"
-GROUP_SIZE="${GROUP_SIZE:-8}"
+SAMPLES_PER_ITERATION="${SAMPLES_PER_ITERATION:-8}"
+GROUP_SIZE="${GROUP_SIZE:-16}"
 MAX_STEPS="${MAX_STEPS:-50}"
-API_CONCURRENCY="${API_CONCURRENCY:-32}"
+API_CONCURRENCY="${API_CONCURRENCY:-16}"
+TRAIN_DEVICE="${TRAIN_DEVICE:-cuda:3}"
 ITERATIONS="${ITERATIONS:-100}"
 TRAIN_MODE="${TRAIN_MODE:-planner}"
-LR="${LR:-5e-6}"
-KL_COEF="${KL_COEF:-0.02}"
-ENTROPY_COEF="${ENTROPY_COEF:-0.001}"
-UPDATE_EPOCHS="${UPDATE_EPOCHS:-2}"
+LR="${LR:-3e-6}"
+KL_COEF="${KL_COEF:-0.2}"
+ENTROPY_COEF="${ENTROPY_COEF:-0.003}"
+UPDATE_EPOCHS="${UPDATE_EPOCHS:-1}"
 VAL_EVERY="${VAL_EVERY:-5}"
 VAL_GAMES="${VAL_GAMES:-140}"
 VAL_SPLIT="${VAL_SPLIT:-eval_in_distribution}"
-DYNAMIC_GROUP_FILTER="${DYNAMIC_GROUP_FILTER:-1}"
+DYNAMIC_GROUP_FILTER="${DYNAMIC_GROUP_FILTER:-0}"
 MIXED_GROUP_MAX_BATCHES="${MIXED_GROUP_MAX_BATCHES:-4}"
 MIXED_GROUP_MIN_STD="${MIXED_GROUP_MIN_STD:-1e-8}"
 
@@ -150,6 +151,7 @@ python "${REPO_ROOT}/scripts/train_grpo_planner_alfworld.py" \
     --phi-api-base "http://localhost:${PHI_PORT}/v1" \
     --phi-model-name "${PHI_MODEL}" \
     --api-concurrency "${API_CONCURRENCY}" \
+    --device "${TRAIN_DEVICE}" \
     --task-temperature 0.0 \
     --rollout-temperature 1.0 \
     --model-ready-timeout "${MODEL_READY_TIMEOUT:-300}" \

@@ -337,6 +337,17 @@ def summarize_metrics(
     elapsed: float,
 ) -> Dict[str, Any]:
     wins = [float(bool(t.get("won", False))) for t in trajectories]
+    step_records = [step for traj in trajectories for step in traj.get("steps", [])]
+    prompt_tokens_per_step = [
+        float(step["policy_prompt_tokens"])
+        for step in step_records
+        if step.get("policy_prompt_tokens") is not None
+    ]
+    prompt_token_calls = [
+        float(step["policy_prompt_token_calls"])
+        for step in step_records
+        if step.get("policy_prompt_token_calls") is not None
+    ]
     metrics: Dict[str, Any] = {
         "episodes": len(trajectories),
         "success_rate": float(np.mean(wins)) if wins else 0.0,
@@ -354,12 +365,33 @@ def summarize_metrics(
         "phi_backend": args.phi_backend,
         "recent_trace_steps": args.recent_trace_steps,
         "view_action_distribution": dict(view_action_counts.most_common()),
+        "policy_prompt_tokens_total": float(np.sum(prompt_tokens_per_step)) if prompt_tokens_per_step else 0.0,
+        "policy_prompt_tokens_step_count": int(len(prompt_tokens_per_step)),
+        "policy_prompt_tokens_per_step_mean": float(np.mean(prompt_tokens_per_step)) if prompt_tokens_per_step else 0.0,
+        "policy_prompt_tokens_per_call_mean": (
+            float(np.sum(prompt_tokens_per_step) / max(np.sum(prompt_token_calls), 1.0))
+            if prompt_tokens_per_step and prompt_token_calls
+            else 0.0
+        ),
     }
     for task, values in task_wins.items():
         if values:
             metrics[f"success_rate/{task}"] = float(np.mean(values))
             metrics[f"episodes/{task}"] = int(len(values))
     return metrics
+
+
+def response_usage_int(result: Mapping[str, Any], key: str) -> Optional[int]:
+    usage = result.get("usage") if isinstance(result, Mapping) else None
+    if not isinstance(usage, Mapping):
+        return None
+    value = usage.get(key)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def select_saved_trajectories(args: argparse.Namespace, trajectories: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
@@ -528,6 +560,7 @@ def main() -> int:
                         temperature=args.temperature,
                         max_tokens=args.max_new_tokens,
                     )
+                    prompt_tokens = response_usage_int(result, "prompt_tokens")
                     choices = result.get("choices", [])
                     response = choices[0].get("message", {}).get("content", "") if choices else ""
                     parsed = parse_prediction(response)
@@ -579,6 +612,8 @@ def main() -> int:
                         "prompt": prompt,
                         "policy_admissible_commands": list(admissible),
                         "view_image_metadata": image_meta,
+                        "policy_prompt_tokens": int(prompt_tokens) if prompt_tokens is not None else None,
+                        "policy_prompt_token_calls": 1 if prompt_tokens is not None else None,
                     }
 
                 if executor is None:
@@ -606,6 +641,8 @@ def main() -> int:
                             "prompt": "",
                             "policy_admissible_commands": policy_admissible_actions(infos[env_idx].get("admissible_commands", [])),
                             "view_image_metadata": {},
+                            "policy_prompt_tokens": None,
+                            "policy_prompt_token_calls": None,
                         }
                         step_records[env_idx] = record
                     llm_actions.append(as_llm_action(record["action"]))
@@ -638,6 +675,8 @@ def main() -> int:
                         "admissible_commands": infos[env_idx].get("admissible_commands", []),
                         "policy_admissible_commands": record.get("policy_admissible_commands", []),
                         "view_image_metadata": record.get("view_image_metadata", {}),
+                        "policy_prompt_tokens": record.get("policy_prompt_tokens"),
+                        "policy_prompt_token_calls": record.get("policy_prompt_token_calls"),
                     }
                     batch_trajectories[env_idx]["steps"].append(step_payload)
                     _append_step_to_stream(

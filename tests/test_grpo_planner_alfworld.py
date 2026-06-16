@@ -235,24 +235,32 @@ def test_wait_for_model_ready_resolves_single_available_model_id():
 def test_grpo_launcher_default_policy_tp_matches_qwen25_vl_attention_heads():
     script = Path("scripts/run_grpo_planner_alfworld.sh").read_text(encoding="utf-8")
 
+    phi_gpus = _shell_default(script, "PHI_GPUS").split(",")
+    phi_tp = int(_shell_default(script, "PHI_TP"))
     policy_gpus = _shell_default(script, "POLICY_GPUS").split(",")
     policy_tp = int(_shell_default(script, "POLICY_TP"))
 
+    assert len(phi_gpus) == phi_tp
     assert len(policy_gpus) == policy_tp
     assert 28 % policy_tp == 0
 
 
-def test_grpo_launcher_defaults_to_dynamic_planner_experiment():
+def test_grpo_launcher_defaults_to_planner_kl02_g16_experiment():
     script = Path("scripts/run_grpo_planner_alfworld.sh").read_text(encoding="utf-8")
 
     assert _shell_default(script, "ITERATIONS") == "100"
+    assert _shell_default(script, "SAMPLES_PER_ITERATION") == "8"
+    assert _shell_default(script, "GROUP_SIZE") == "16"
+    assert _shell_default(script, "API_CONCURRENCY") == "16"
+    assert _shell_default(script, "TRAIN_DEVICE") == "cuda:3"
     assert _shell_default(script, "TRAIN_MODE") == "planner"
-    assert _shell_default(script, "LR") == "5e-6"
-    assert _shell_default(script, "KL_COEF") == "0.02"
-    assert _shell_default(script, "ENTROPY_COEF") == "0.001"
-    assert _shell_default(script, "UPDATE_EPOCHS") == "2"
+    assert _shell_default(script, "LR") == "3e-6"
+    assert _shell_default(script, "KL_COEF") == "0.2"
+    assert _shell_default(script, "ENTROPY_COEF") == "0.003"
+    assert _shell_default(script, "UPDATE_EPOCHS") == "1"
+    assert _shell_default(script, "VAL_EVERY") == "5"
     assert _shell_default(script, "VAL_GAMES") == "140"
-    assert _shell_default(script, "DYNAMIC_GROUP_FILTER") == "1"
+    assert _shell_default(script, "DYNAMIC_GROUP_FILTER") == "0"
     assert "--dynamic-group-filter" in script
 
 

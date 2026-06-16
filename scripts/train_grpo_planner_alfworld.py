@@ -2,9 +2,9 @@
 """Sparse GRPO training for the MemCompiler ALFWorld view planner.
 
 This script keeps the task VLM, view compiler, and event extractor frozen. It
-updates only the lightweight view planner initialized from a Step D1 checkpoint.
-The default train mode is head-only: the encoder and planner body stay frozen
-and only the 144-way view action head receives gradients.
+updates the lightweight view planner initialized from a Step D1 checkpoint.
+The default train mode updates the planner body and 144-way view action head
+while keeping the encoder and entity hint head frozen.
 """
 
 from __future__ import annotations
@@ -165,10 +165,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ref-checkpoint", type=Path, default=None, help="Reference policy checkpoint for KL; defaults to --init-checkpoint.")
     parser.add_argument("--start-iteration", type=int, default=None, help="First global iteration to run when resuming; defaults to resume checkpoint epoch + 1.")
     parser.add_argument("--no-resume-optimizer", action="store_true", help="Do not restore optimizer state from --resume-checkpoint.")
-    parser.add_argument("--output-dir", type=Path, default=Path("checkpoints/planner_alfworld_grpo"))
-    parser.add_argument("--iterations", type=int, default=50)
-    parser.add_argument("--samples-per-iteration", type=int, default=16, help="Number of ALFWorld task groups per GRPO iteration.")
-    parser.add_argument("--group-size", type=int, default=8, help="Number of sampled trajectories per task group.")
+    parser.add_argument("--output-dir", type=Path, default=Path("checkpoints/planner_alfworld_minilm_v3_cls_w8_d1_grpo_planner_kl02_lr3e6_g16_ent003"))
+    parser.add_argument("--iterations", type=int, default=100)
+    parser.add_argument("--samples-per-iteration", type=int, default=8, help="Number of ALFWorld task groups per GRPO iteration.")
+    parser.add_argument("--group-size", type=int, default=16, help="Number of sampled trajectories per task group.")
     parser.add_argument("--max-steps", type=int, default=50)
     parser.add_argument("--success-reward", type=float, default=1.0)
     parser.add_argument("--advantage-eps", type=float, default=1e-8)
@@ -177,11 +177,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--mixed-group-max-batches", type=int, default=4, help="Maximum rollout batches to try per iteration when --dynamic-group-filter is enabled.")
     parser.add_argument("--mixed-group-min-std", type=float, default=1e-8, help="Minimum within-group reward std required to keep a group.")
 
-    parser.add_argument("--train-mode", choices=["head", "encoder_head", "planner"], default="head")
-    parser.add_argument("--lr", type=float, default=1e-5)
+    parser.add_argument("--train-mode", choices=["head", "encoder_head", "planner"], default="planner")
+    parser.add_argument("--lr", type=float, default=3e-6)
     parser.add_argument("--weight-decay", type=float, default=0.0)
     parser.add_argument("--clip-eps", type=float, default=0.2)
-    parser.add_argument("--kl-coef", type=float, default=0.05)
+    parser.add_argument("--kl-coef", type=float, default=0.2)
     parser.add_argument("--entropy-coef", type=float, default=0.003)
     parser.add_argument("--update-epochs", type=int, default=1)
     parser.add_argument("--update-batch-size", type=int, default=512)
@@ -227,7 +227,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--save-rollouts", action="store_true")
 
     parser.add_argument("--val-every", type=int, default=5)
-    parser.add_argument("--val-games", type=int, default=16)
+    parser.add_argument("--val-games", type=int, default=140)
     parser.add_argument("--val-split", default="eval_in_distribution", choices=["train", "eval_in_distribution", "eval_out_of_distribution"])
     parser.add_argument("--val-start-game-index", type=int, default=0)
 
