@@ -221,6 +221,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--phi-timeout", type=int, default=300)
 
     parser.add_argument("--recent-trace-steps", type=int, default=4)
+    parser.add_argument(
+        "--task-history-format",
+        choices=["verbose", "obs_action"],
+        default="verbose",
+        help="Format for textual recent history inside the task-policy prompt.",
+    )
     parser.add_argument("--disable-recent-trace", action="store_true")
     parser.add_argument("--vlm-image-max-side", type=int, default=672)
     parser.add_argument("--save-view-dir", type=Path, default=None)
@@ -947,7 +953,14 @@ def run_rollout_batch(
                 )
                 image_path = save_view_image(args.save_view_dir, env_idx, step_idx, image, args.save_view_every)
                 image_meta["path"] = image_path
-                prompt = build_view_prompt(traj.goal, observation, admissible, args.recent_trace_steps, traj.public_steps)
+                prompt = build_view_prompt(
+                    traj.goal,
+                    observation,
+                    admissible,
+                    args.recent_trace_steps,
+                    traj.public_steps,
+                    task_history_format=args.task_history_format,
+                )
                 planner_records[env_idx] = PlannerStepRecord(
                     features=update_features,
                     action_idx=action_idx,

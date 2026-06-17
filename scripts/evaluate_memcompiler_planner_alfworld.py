@@ -117,6 +117,12 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument("--recent-trace-steps", type=int, default=4)
     parser.add_argument(
+        "--task-history-format",
+        choices=["verbose", "obs_action"],
+        default="verbose",
+        help="Format for textual recent history inside the task-policy prompt.",
+    )
+    parser.add_argument(
         "--vlm-image-max-side",
         type=int,
         default=672,
@@ -255,7 +261,14 @@ def policy_admissible_actions(admissible: Sequence[str]) -> List[str]:
     return filtered or commands
 
 
-def build_view_prompt(goal: str, observation: str, admissible: Sequence[str], recent_trace_steps: int, history_steps: Optional[Sequence[Dict[str, Any]]] = None) -> str:
+def build_view_prompt(
+    goal: str,
+    observation: str,
+    admissible: Sequence[str],
+    recent_trace_steps: int,
+    history_steps: Optional[Sequence[Dict[str, Any]]] = None,
+    task_history_format: str = "verbose",
+) -> str:
     step_count = len(history_steps) if history_steps else 0
     current_step = step_count + 1
     admissible_actions = ", ".join(str(cmd) for cmd in admissible)
@@ -287,16 +300,38 @@ def build_view_prompt(goal: str, observation: str, admissible: Sequence[str], re
             field_lines.append(f"{field_name}: {field_value}")
         history_blocks.append("\n".join(field_lines))
     recent_history_text = "\n\n".join(history_blocks) if history_blocks else "(none)"
-
-    prompt = f"""<image>
-You are an expert agent operating in the ALFRED embodied Environment.
-Your task is to: {goal}
-Prior to this step, you have already taken {step_count} step(s).
+    if task_history_format == "obs_action":
+        action_history_blocks: List[str] = []
+        first_step_number = current_step - total_recent
+        for idx, record in enumerate(recent_records):
+            fields = {str(name): value for name, value in record.get("fields", [])}
+            action_history_blocks.append(
+                "\n".join(
+                    [
+                        f"Step {first_step_number + idx}:",
+                        f"observation: {fields.get('observation', '')}",
+                        f"action: {fields.get('action', '')}",
+                    ]
+                )
+            )
+        action_history = "\n\n".join(action_history_blocks) if action_history_blocks else "(none)"
+        history_section = (
+            f"Prior to this step, you have already taken {step_count} step(s). Below are the\n"
+            f"most recent 4 observations and the corresponding actions you took: {action_history}.\n"
+            f"You are now at step {current_step} and your current observation is: {observation}"
+        )
+    else:
+        history_section = f"""Prior to this step, you have already taken {step_count} step(s).
 
 Recent interaction history:
 {recent_history_text}
 
-You are now at step {current_step} and your current observation is: {observation}
+You are now at step {current_step} and your current observation is: {observation}"""
+
+    prompt = f"""<image>
+You are an expert agent operating in the ALFRED embodied Environment.
+Your task is to: {goal}
+{history_section}
 Your admissible actions of the current situation are: [{admissible_actions}].
 
 The image provides an optical view relevant to this task.
@@ -533,7 +568,14 @@ def main() -> int:
                     )
                     image_path = save_view_image(args.save_view_dir, batch_start + env_idx, step_idx, image, args.save_view_every)
                     image_meta["path"] = image_path
-                    prompt = build_view_prompt(goal, current_observation, admissible, args.recent_trace_steps, batch_trajectories[env_idx]["steps"])
+                    prompt = build_view_prompt(
+                        goal,
+                        current_observation,
+                        admissible,
+                        args.recent_trace_steps,
+                        batch_trajectories[env_idx]["steps"],
+                        task_history_format=args.task_history_format,
+                    )
                     jobs.append((env_idx, prompt, admissible, current_observation, image, image_meta, goal))
 
                 def run_policy(job: Tuple[int, str, List[str], str, Any, Dict[str, Any], str]) -> Tuple[int, Dict[str, Any]]:
