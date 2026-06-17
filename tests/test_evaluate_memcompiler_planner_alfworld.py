@@ -76,3 +76,16 @@ def test_checkpoint_range_eval_launcher_defaults_to_71_79():
     assert "run_rollout_batch" in eval_script
     assert "rollout_summary_metrics" in eval_script
     assert "policy_prompt_tokens_per_step_mean" in eval_script
+
+
+def test_vlm_view_resolution_defaults_to_672():
+    scripts = [
+        Path("scripts/train_grpo_planner_alfworld.py"),
+        Path("scripts/evaluate_grpo_checkpoints_like_train.py"),
+        Path("scripts/evaluate_memcompiler_planner_alfworld.py"),
+    ]
+
+    for script_path in scripts:
+        script = script_path.read_text(encoding="utf-8")
+        assert "--vlm-image-max-side" in script
+        assert "default=672" in script

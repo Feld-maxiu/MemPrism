@@ -119,7 +119,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--vlm-image-max-side",
         type=int,
-        default=896,
+        default=672,
         help="Maximum long-side resolution for images sent to the VLM. Saved PNGs stay full resolution.",
     )
     parser.add_argument("--disable-recent-trace", action="store_true")

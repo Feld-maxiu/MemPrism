@@ -222,7 +222,7 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument("--recent-trace-steps", type=int, default=4)
     parser.add_argument("--disable-recent-trace", action="store_true")
-    parser.add_argument("--vlm-image-max-side", type=int, default=896)
+    parser.add_argument("--vlm-image-max-side", type=int, default=672)
     parser.add_argument("--save-view-dir", type=Path, default=None)
     parser.add_argument("--save-view-every", type=int, default=0)
     parser.add_argument("--save-rollouts", action="store_true")
