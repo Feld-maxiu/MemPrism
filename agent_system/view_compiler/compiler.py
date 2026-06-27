@@ -244,6 +244,24 @@ def _merge_task_relevant_events(
     return [ev for _, ev in _merge_events_by_step(events, task_events)]
 
 
+def _ensure_dependency_chain_current_context(
+    events: List[Any],
+    stream: EventStream,
+    env_idx: int,
+    view_action: ViewAction,
+) -> List[Any]:
+    if view_action.view_type != ViewType.DEPENDENCY_CHAIN:
+        return events
+
+    raw_all, structured_all = stream.get_env_stream(env_idx)
+    all_events = _materialize_events(raw_all, structured_all)
+    if not all_events:
+        return events
+
+    current_context = all_events[-2:]
+    return [ev for _, ev in _merge_events_by_step(events, current_context)]
+
+
 def _attach_unfiltered_recent_events(
     data: IntermediateStruct,
     extractor: Any,
@@ -315,6 +333,7 @@ class OpticCompiler:
         # Use structured events wherever available, fall back to raw
         events = _materialize_events(raw_events, structured_events)
         events = _merge_task_relevant_events(events, stream, env_idx, task_goal)
+        events = _ensure_dependency_chain_current_context(events, stream, env_idx, view_action)
 
         # 2) C_ext: deterministic extraction
         extractor = _EXTRACTORS[view_action.view_type]
@@ -360,6 +379,7 @@ class OpticCompiler:
 
         events = _materialize_events(raw_events, structured_events)
         events = _merge_task_relevant_events(events, stream, env_idx, task_goal)
+        events = _ensure_dependency_chain_current_context(events, stream, env_idx, view_action)
 
         extractor = _EXTRACTORS[view_action.view_type]
         data = extractor.extract(
@@ -417,6 +437,7 @@ class OpticCompiler:
         ).get_env_stream(0)
 
         events = _materialize_events(raw_events, structured_events)
+        events = _ensure_dependency_chain_current_context(events, stream, env_idx, view_action)
 
         extractor = _EXTRACTORS[view_action.view_type]
         data = extractor.extract(

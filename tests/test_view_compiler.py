@@ -95,6 +95,28 @@ def event_stream_with_data(sample_events):
     return stream
 
 
+def _dependency_event(
+    step,
+    entity="mug 1",
+    outcome=OutcomeType.STATE_UPDATE,
+    deltas=None,
+    tags=None,
+    action_label=None,
+):
+    ev = StructuredEvent(
+        time=float(step),
+        entity=entity,
+        act_type="interact",
+        outcome_type=outcome,
+        delta_s=deltas or [],
+        tags=tags or [],
+    )
+    ev.step_idx = step
+    ev.action_label = action_label or f"act step {step}"
+    ev.raw_action = ev.action_label
+    return ev
+
+
 class TestViewTypesV3:
     def test_enum_values(self):
         assert list(ViewType) == [
@@ -229,6 +251,46 @@ class TestExtractorsV3:
         assert any(entry["role"] == "anchor" and entry["is_anchor"] for entry in result.entries)
         assert any(entry["role"] == "linked_previous" for entry in result.entries)
 
+    def test_dependency_chain_granularity_sets_chain_length_caps(self):
+        events = [_dependency_event(step) for step in range(10)]
+        expected_lengths = {
+            Granularity.COARSE: 6,
+            Granularity.MEDIUM: 8,
+            Granularity.FINE: 10,
+        }
+
+        for granularity, expected in expected_lengths.items():
+            result = DependencyChainExtractor().extract(events, granularity)
+            assert result.summary["chain_length"] == expected
+            assert result.summary["anchor_step"] == 9
+
+    def test_dependency_chain_uses_latest_event_as_anchor(self):
+        events = [
+            _dependency_event(0, outcome=OutcomeType.EXCEPTION, tags=["outcome:exception"]),
+            _dependency_event(1, outcome=OutcomeType.NO_OBSERVED_CHANGE, tags=["unproductive_repeat"]),
+            _dependency_event(2, outcome=OutcomeType.STATE_UPDATE),
+        ]
+
+        result = DependencyChainExtractor().extract(events, Granularity.MEDIUM, task_goal="mug")
+
+        assert result.summary["anchor_step"] == 2
+        assert result.entries[-1]["role"] == "anchor"
+
+    def test_dependency_chain_forces_immediate_previous_event_into_history(self):
+        events = [
+            _dependency_event(0, entity="mug 1"),
+            _dependency_event(1, entity="mug 1"),
+            _dependency_event(2, entity="cabinet 2", outcome=OutcomeType.NO_OBSERVED_CHANGE),
+            _dependency_event(3, entity="mug 1"),
+        ]
+
+        result = DependencyChainExtractor().extract(events, Granularity.COARSE)
+
+        assert any(
+            entry["step"] == 2 and entry["role"] == "linked_previous"
+            for entry in result.entries
+        )
+
 
 class TestRenderersV3:
     @pytest.mark.parametrize(
@@ -268,6 +330,36 @@ class TestCompilerV3:
         image, data = compiler.compile_with_data(event_stream_with_data, action)
         assert isinstance(image, Image.Image)
         assert data.view_type == "entity_state"
+
+    def test_dependency_chain_uses_unfiltered_current_event_and_previous_step(self):
+        stream = EventStream(batch_size=1)
+        events = [
+            _dependency_event(0, entity="drawer 1", outcome=OutcomeType.EXCEPTION, tags=["outcome:exception"]),
+            _dependency_event(1, entity="mug 1", outcome=OutcomeType.STATE_UPDATE),
+            _dependency_event(2, entity="cabinet 2", outcome=OutcomeType.NO_OBSERVED_CHANGE),
+            _dependency_event(3, entity="mug 1", outcome=OutcomeType.NO_OBSERVED_CHANGE),
+        ]
+        for idx, event in enumerate(events):
+            raw = RawEvent(
+                o_t=f"obs {idx}",
+                a_t=event.action_label,
+                y_t=f"result {idx}",
+                m_t={"timestamp": float(idx), "step_idx": idx},
+            )
+            stream.append(raw, event, env_idx=0)
+
+        action = ViewAction(
+            ViewType.DEPENDENCY_CHAIN,
+            ViewScope(TimeWindow.ALL, outcome_filter=OutcomeFilter.EXCEPTION),
+            Granularity.MEDIUM,
+        )
+        _, data = OpticCompiler().compile_with_data(stream, action)
+
+        assert data.summary["anchor_step"] == 3
+        assert any(
+            entry["step"] == 2 and entry["role"] == "linked_previous"
+            for entry in data.entries
+        )
 
     def test_annotator_and_stream_assign_mutually_exclusive_outcomes(self):
         stream = EventStream(batch_size=1)

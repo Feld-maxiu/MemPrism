@@ -10,7 +10,6 @@ claim true causality; it exposes local dependency evidence for the policy.
 
 from __future__ import annotations
 
-import re
 from typing import Any, Dict, List, Optional, Set
 
 from agent_system.view_compiler.view_types import Granularity
@@ -34,12 +33,12 @@ class DependencyChainExtractor(BaseExtractor):
             return IntermediateStruct(view_type=self.view_type, summary={"chain_length": 0})
 
         max_len = {
-            Granularity.COARSE: 3,
-            Granularity.MEDIUM: 6,
-            Granularity.FINE: 12,
+            Granularity.COARSE: 6,
+            Granularity.MEDIUM: 8,
+            Granularity.FINE: 10,
         }[granularity]
 
-        anchor_idx = self._select_anchor(events, task_goal)
+        anchor_idx = len(events) - 1
         linked_indices = self._linked_previous_indices(events, anchor_idx, max_len - 1)
         chain_indices = sorted(set(linked_indices + [anchor_idx]))
 
@@ -80,22 +79,6 @@ class DependencyChainExtractor(BaseExtractor):
             highlights=highlights,
         )
 
-    def _select_anchor(self, events: List[Any], task_goal: Optional[str]) -> int:
-        for idx in range(len(events) - 1, -1, -1):
-            if "exception" in self._outcome(events[idx]):
-                return idx
-        for idx in range(len(events) - 1, -1, -1):
-            tags = {str(t).lower() for t in self._safe_get(events[idx], "tags", []) or []}
-            if "unproductive_repeat" in tags or "no_observed_change" in self._outcome(events[idx]):
-                return idx
-        terms = self._task_terms(task_goal)
-        if terms:
-            for idx in range(len(events) - 1, -1, -1):
-                text = self._event_text(events[idx])
-                if any(re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text, re.IGNORECASE) for term in terms):
-                    return idx
-        return len(events) - 1
-
     def _linked_previous_indices(self, events: List[Any], anchor_idx: int, limit: int) -> List[int]:
         if limit <= 0:
             return []
@@ -105,7 +88,16 @@ class DependencyChainExtractor(BaseExtractor):
         linked: List[int] = []
         seen: Set[int] = set()
 
+        previous_idx = anchor_idx - 1
+        if previous_idx >= 0:
+            linked.append(previous_idx)
+            seen.add(previous_idx)
+            if len(linked) >= limit:
+                return linked
+
         for idx in range(anchor_idx - 1, -1, -1):
+            if idx in seen:
+                continue
             ev = events[idx]
             same_entity = anchor_entity and str(self._safe_get(ev, "entity", "")).lower() == anchor_entity
             shares_delta = bool(anchor_delta_keys.intersection(
@@ -134,41 +126,7 @@ class DependencyChainExtractor(BaseExtractor):
             labels.append(f"{key}={new_value}" if new_value not in (None, "") else str(key))
         return labels
 
-    def _outcome(self, ev: Any) -> str:
-        return self._safe_str(self._safe_get(ev, "outcome_type", "")).lower()
-
-    def _event_text(self, ev: Any) -> str:
-        parts = [
-            self._safe_get(ev, "entity", ""),
-            self._safe_get(ev, "action_label", ""),
-            self._safe_get(ev, "raw_action", ""),
-            self._safe_get(ev, "outcome_type", ""),
-        ]
-        for sd in self._safe_get(ev, "delta_s", []) or []:
-            parts.extend([
-                self._safe_get(sd, "key", ""),
-                self._safe_get(sd, "new_value", ""),
-            ])
-        return " ".join(str(x).lower() for x in parts if x not in (None, ""))
-
     @staticmethod
     def _delta_key(sd: Any) -> str:
         key = getattr(sd, "key", "")
         return str(key).split(":", 1)[0].lower()
-
-    @staticmethod
-    def _task_terms(task_goal: Optional[str]) -> List[str]:
-        if not task_goal:
-            return []
-        stopwords = {
-            "your", "task", "is", "to", "put", "place", "move", "take", "pick",
-            "up", "open", "close", "go", "goto", "look", "at", "examine",
-            "inspect", "use", "clean", "heat", "cool", "find", "with", "and",
-            "then", "in", "into", "on", "onto", "from", "of", "the", "a", "an",
-        }
-        out: List[str] = []
-        for match in re.finditer(r"[a-z]+(?:\s+\d+)?", str(task_goal).lower(), re.IGNORECASE):
-            term = " ".join(match.group(0).split())
-            if term and term not in stopwords and (len(term) >= 3 or term in {"cd", "tv"}):
-                out.append(term)
-        return list(dict.fromkeys(out))

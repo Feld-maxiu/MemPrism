@@ -140,7 +140,7 @@ def test_extractors_emit_v3_structures():
 
     dependency = DependencyChainExtractor().extract(events, Granularity.MEDIUM)
     assert dependency.view_type == "dependency_chain"
-    assert dependency.summary["anchor_step"] == 2
+    assert dependency.summary["anchor_step"] == 3
     assert any(entry["role"] == "anchor" for entry in dependency.entries)
     assert any(entry["role"] == "linked_previous" for entry in dependency.entries)
 

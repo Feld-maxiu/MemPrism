@@ -40,66 +40,157 @@ from ..extractors.base import IntermediateStruct
 
 
 class DependencyChainRenderer(BaseRenderer):
-    """Render anchor + linked previous events as vertical large-text cards."""
+    """Render compact history rows with an expanded anchor event."""
 
     view_type = "dependency_chain"
     max_entries = 14
+    max_render_width = 840
+    history_line_limit = 2
+
+    def _truncate_lines(
+        self,
+        lines: List[str],
+        max_lines: int,
+    ) -> List[str]:
+        if len(lines) <= max_lines:
+            return lines
+
+        lines = lines[:max_lines]
+        lines[-1] = lines[-1].rstrip()
+        if not lines[-1].endswith("..."):
+            lines[-1] += " ..."
+        return lines
+
+    @staticmethod
+    def _format_changes(delta_keys: List[Any], limit: int = 2) -> str:
+        if not delta_keys:
+            return "-"
+        shown = []
+        for key in delta_keys[:limit]:
+            text = str(key)
+            if "=" in text:
+                lhs, rhs = text.split("=", 1)
+                text = f"{lhs}->{rhs}"
+            shown.append(text)
+        if len(delta_keys) > limit:
+            shown.append("...")
+        return ", ".join(shown)
+
+    def _history_summary(self, entry: Dict[str, Any]) -> str:
+        step = display_step_label(entry.get("step", "-"))
+        entity = entry.get("entity", "unknown")
+        action = entry.get("action_label") or entry.get("act_type", "-")
+        outcome = outcome_label(entry.get("outcome_type", "-"), entry.get("tags", []))
+        changes = self._format_changes(entry.get("delta_keys", []))
+        return (
+            f"Step {step} | "
+            f"entity: {entity} | "
+            f"action: {action} | "
+            f"outcome: {outcome} | "
+            f"changes: {changes}"
+        )
+
+    def _history_summary_lines(
+        self,
+        entry: Dict[str, Any],
+        measure: ImageDraw.ImageDraw,
+        font,
+        max_width: int,
+    ) -> List[str]:
+        lines = wrap_text(measure, self._history_summary(entry), font, max_width)
+        return self._truncate_lines(lines, self.history_line_limit)
+
+    def _anchor_lines(
+        self,
+        entry: Dict[str, Any],
+        measure: ImageDraw.ImageDraw,
+        font,
+        max_width: int,
+    ) -> List[List[str]]:
+        action = entry.get("action_label") or entry.get("act_type", "-")
+        step = display_step_label(entry.get("step", "-"))
+        entity = entry.get("entity", "unknown")
+        outcome = outcome_label(entry.get("outcome_type", "-"), entry.get("tags", []))
+        changes = self._format_changes(entry.get("delta_keys", []), limit=3)
+        raw_lines = [
+            self._truncate_lines(wrap_text(measure, action, font, max_width), 2),
+            self._truncate_lines(
+                wrap_text(measure, f"Step {step} | entity {entity} | outcome {outcome}", font, max_width),
+                2,
+            ),
+            self._truncate_lines(wrap_text(measure, f"Changes: {changes}", font, max_width), 2),
+        ]
+        return [lines for lines in raw_lines if lines]
+
+    def _draw_chain_footer(
+        self,
+        draw: ImageDraw.ImageDraw,
+        data: IntermediateStruct,
+        width: int,
+        y: int,
+    ) -> None:
+        chain_length = data.summary.get("chain_length", len(data.entries))
+        draw.text(
+            (self.default_padding, y + 4),
+            f"chain_length={chain_length}",
+            fill=COLOR_TEXT_LIGHT,
+            font=_get_font(14),
+        )
 
     def render(self, data: IntermediateStruct) -> Image.Image:
         entries = data.entries
         if not entries:
             return self._empty_view(BaseRenderer._empty_message(data, "No linked events to show."))
 
-        width = self.default_width
-        pad = self.default_padding
-        card_w = width - pad * 2 - 42
-        body_w = card_w - 168
-        title_font = _get_font(19)
-        label_font = _get_font(15)
-        body_font = _get_font(18)
-        note_font = _get_font(15)
+        width = min(self.default_width, self.max_render_width)
+        pad = 24
+        line_x = pad + 10
+        content_x = pad + 28
+        content_w = width - content_x - pad
+        title_font = _get_font(18)
+        body_font = _get_font(16)
+        note_font = _get_font(14)
         measure = ImageDraw.Draw(Image.new("RGB", (width, 1), (255, 255, 255)))
 
         shown_entries = entries[-self.max_entries:]
         omitted = max(0, len(entries) - len(shown_entries))
         highlights = set(data.highlights)
-        first_shown_idx = len(entries) - len(shown_entries)
+        history_entries = [entry for entry in shown_entries if entry.get("role") != "anchor"]
+        anchor_entries = [entry for entry in shown_entries if entry.get("role") == "anchor"]
 
         layouts: List[Dict[str, Any]] = []
         total_h = 22
         if omitted:
             total_h += line_height(measure, note_font, pad=5) + 12
 
-        for display_idx, entry in enumerate(shown_entries):
-            original_idx = first_shown_idx + display_idx
-            delta_keys = entry.get("delta_keys", [])
-            fields = [
-                ("Step", display_step_label(entry.get("step", original_idx))),
-                ("Role", entry.get("role", "linked_previous")),
-                ("Entity", entry.get("entity", "unknown")),
-                ("Action", entry.get("action_label") or entry.get("act_type", "-")),
-                ("Outcome", outcome_label(entry.get("outcome_type", "-"), entry.get("tags", []))),
-                ("Changes", ", ".join(str(x) for x in delta_keys) if delta_keys else "-"),
-            ]
-            row_layouts = []
-            card_h = 18 + line_height(measure, title_font, pad=5)
-            for label, value in fields:
-                lines = wrap_text(measure, value, body_font, body_w)
-                row_h = max(
-                    line_height(measure, label_font, pad=5),
-                    wrapped_text_height(measure, lines, body_font, pad=5),
-                ) + 8
-                row_layouts.append((label, lines, row_h))
-                card_h += row_h
-            card_h += 18
+        for entry in history_entries:
+            summary_lines = self._history_summary_lines(entry, measure, body_font, content_w - 28)
+            row_h = 12 + wrapped_text_height(measure, summary_lines, body_font, pad=3)
             layouts.append({
                 "entry": entry,
-                "index": original_idx,
-                "rows": row_layouts,
-                "height": card_h,
-                "highlight": original_idx in highlights,
+                "kind": "history",
+                "summary_lines": summary_lines,
+                "summary_text": self._history_summary(entry),
+                "height": row_h,
+                "highlight": entry in shown_entries and entries.index(entry) in highlights,
             })
-            total_h += card_h + 18
+            total_h += row_h + 6
+
+        for entry in anchor_entries:
+            anchor_lines = self._anchor_lines(entry, measure, body_font, content_w - 24)
+            anchor_h = 18 + line_height(measure, title_font, pad=4)
+            for lines in anchor_lines:
+                anchor_h += wrapped_text_height(measure, lines, body_font, pad=4) + 4
+            anchor_h += 14
+            layouts.append({
+                "entry": entry,
+                "kind": "anchor",
+                "title": "Anchor event",
+                "lines": anchor_lines,
+                "height": anchor_h,
+                "highlight": True,
+            })
+            total_h += anchor_h + 12
 
         total_h += 24
         draw, img = self._make_canvas(width, total_h)
@@ -114,48 +205,75 @@ class DependencyChainRenderer(BaseRenderer):
             )
             y += line_height(draw, note_font, pad=5) + 12
 
-        line_x = pad + 18
         if layouts:
             draw.line(
-                [(line_x, y + 12), (line_x, y + sum(item["height"] + 18 for item in layouts) - 18)],
+                [(line_x, y + 10), (line_x, y + sum(item["height"] + (12 if item["kind"] == "anchor" else 6) for item in layouts) - 12)],
                 fill=COLOR_BORDER,
                 width=3,
             )
 
-        for chain_pos, item in enumerate(layouts):
+        for item in layouts:
             entry = item["entry"]
-            card_x = pad + 42
             card_bg = COLOR_PANEL_BG_ALT if item["highlight"] else COLOR_PANEL_BG
+            dot_y = y + (item["height"] // 2)
             draw.ellipse(
-                [(line_x - 8, y + 18), (line_x + 8, y + 34)],
+                [(line_x - 7, dot_y - 7), (line_x + 7, dot_y + 7)],
                 fill=outcome_color(outcome_label(entry.get("outcome_type", ""), entry.get("tags", []))),
             )
-            draw.rounded_rectangle(
-                [(card_x, y), (card_x + card_w, y + item["height"])],
-                radius=8,
-                fill=card_bg,
-                outline=COLOR_BORDER,
-                width=1,
-            )
-            if entry.get("role") == "anchor":
-                title = "Anchor event"
-            elif chain_pos == 0:
-                title = "Linked previous event"
-            else:
-                title = "Linked previous event"
-            draw.text((card_x + 18, y + 14), title, fill=COLOR_TEXT, font=title_font)
-            fy = y + 14 + line_height(draw, title_font, pad=5) + 8
-            for label, lines, row_h in item["rows"]:
-                draw.text((card_x + 18, fy), f"{label}:", fill=COLOR_TEXT_LIGHT, font=label_font)
-                draw_wrapped_text(draw, (card_x + 168, fy), lines, body_font, fill=COLOR_TEXT, line_pad=5)
-                fy += row_h
-            y += item["height"] + 18
 
-        self._draw_footer(draw, data, width, y)
+            if item["kind"] == "history":
+                draw.rounded_rectangle(
+                    [(content_x, y), (content_x + content_w, y + item["height"])],
+                    radius=6,
+                    fill=card_bg,
+                    outline=COLOR_BORDER,
+                    width=1,
+                )
+                outcome = outcome_label(entry.get("outcome_type", ""), entry.get("tags", []))
+                draw.rounded_rectangle(
+                    [(content_x, y), (content_x + 8, y + item["height"])],
+                    radius=4,
+                    fill=outcome_color(outcome),
+                )
+                draw_wrapped_text(
+                    draw,
+                    (content_x + 18, y + 6),
+                    item["summary_lines"],
+                    body_font,
+                    fill=COLOR_TEXT,
+                    line_pad=3,
+                )
+                y += item["height"] + 6
+            else:
+                draw.rounded_rectangle(
+                    [(content_x, y), (content_x + content_w, y + item["height"])],
+                    radius=8,
+                    fill=card_bg,
+                    outline=COLOR_BORDER,
+                    width=1,
+                )
+                draw.text((content_x + 14, y + 12), item["title"], fill=COLOR_TEXT, font=title_font)
+                fy = y + 12 + line_height(draw, title_font, pad=4) + 4
+                for lines in item["lines"]:
+                    draw_wrapped_text(draw, (content_x + 14, fy), lines, body_font, fill=COLOR_TEXT, line_pad=4)
+                    fy += wrapped_text_height(draw, lines, body_font, pad=4) + 4
+                y += item["height"] + 12
+
+        self._draw_chain_footer(draw, data, width, y)
+        img.info["dependency_chain_layout"] = "hybrid_compact"
+        img.info["dependency_chain_history_count"] = len(history_entries)
+        img.info["dependency_chain_anchor_count"] = len(anchor_entries)
+        img.info["dependency_chain_history_line_limit"] = self.history_line_limit
+        img.info["dependency_chain_max_width"] = width
+        img.info["dependency_chain_footer_keys"] = ["chain_length"]
+        img.info["dependency_chain_history_row_style"] = "temporal_trace_summary"
+        img.info["dependency_chain_history_summary_example"] = (
+            layouts[0]["summary_text"] if history_entries else ""
+        )
         return img
 
     def _empty_view(self, message: str) -> Image.Image:
-        draw, img = self._make_canvas(self.default_width, 120)
+        draw, img = self._make_canvas(self.max_render_width, 120)
         font = _get_font(18)
         draw.text((self.default_padding, 42), message, fill=COLOR_TEXT_LIGHT, font=font)
         return img
