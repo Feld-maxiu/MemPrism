@@ -289,6 +289,9 @@ class TestEncoder:
 
         expected = torch.tensor([0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=torch.float32)
         assert torch.allclose(summary[:8], expected)
+        assert torch.allclose(summary[8:11], torch.tensor([0.0, 0.0, 1.0], dtype=torch.float32))
+        assert summary[19].item() == pytest.approx(2.0 / 3.0)
+        assert summary[26].item() == pytest.approx(1.0 / 3.0)
 
     def test_event_window_summarizer_empty(self):
         stream = EventStream(batch_size=1)

@@ -251,7 +251,7 @@ class EventWindowSummarizer:
         start: int,
         n: int,
         total: int,
-    ) -> List[float]:
+    ) -> tuple[List[float], List[float]]:
         act_counts = [0.0] * 8
         action_transition_counts = [[0.0] * 8 for _ in range(8)]
         previous_action_index: Optional[int] = None
@@ -286,11 +286,9 @@ class EventWindowSummarizer:
             else:
                 previous_action_index = None
 
-        features: List[float] = []
-        features.extend(c / total for c in act_counts)
-        flat_transitions = [value / max(1, total - 1) for row in action_transition_counts for value in row]
-        features.extend(flat_transitions)
-        return features
+        act_features = [c / total for c in act_counts]
+        transition_features = [value / max(1, total - 1) for row in action_transition_counts for value in row]
+        return act_features, transition_features
 
     def _action_frequency_features(
         self,
@@ -383,8 +381,15 @@ class EventWindowSummarizer:
                 recency_weighted_exception += weight
 
         features: List[float] = []
+        legacy_transition_features: List[float] = []
         if self.channel == "legacy":
-            features.extend(self._legacy_action_features(structured_events, start, n, total))
+            legacy_action_features, legacy_transition_features = self._legacy_action_features(
+                structured_events,
+                start,
+                n,
+                total,
+            )
+            features.extend(legacy_action_features)
         else:
             features.extend(self._action_frequency_features(raw_events, start, n, total))
         features.extend(c / total for c in outcome_counts)
@@ -397,6 +402,10 @@ class EventWindowSummarizer:
             recency_weighted_change / max(step_weights, 1e-6),
             recency_weighted_exception / max(step_weights, 1e-6),
         ])
+        if self.channel == "legacy":
+            # Keep the original legacy layout stable for old checkpoints:
+            # action counts, outcome/stat features, then transition features.
+            features.extend(legacy_transition_features)
 
         vec = torch.tensor(features, dtype=torch.float32)
         if vec.numel() < self.output_dim:
