@@ -315,8 +315,13 @@ def global_stats_tensor(stream: EventStream) -> torch.Tensor:
     )
 
 
-def make_encoder_features(observation: Any, goal: Any, stream: EventStream) -> Dict[str, torch.Tensor]:
-    summarizer = EventWindowSummarizer(window_size=16, output_dim=128)
+def make_encoder_features(
+    observation: Any,
+    goal: Any,
+    stream: EventStream,
+    window_summary_channel: str = "legacy",
+) -> Dict[str, torch.Tensor]:
+    summarizer = EventWindowSummarizer(window_size=16, output_dim=128, channel=window_summary_channel)
     return {
         "obs_embed": hash_embed(observation, dim=512),
         "goal_embed": hash_embed(goal, dim=512),
@@ -430,7 +435,12 @@ def build_distill_record(
     )
 
     q_t = teacher_distribution_to_dense(teacher_dist)
-    features = make_encoder_features(observation, goal, stream)
+    features = make_encoder_features(
+        observation,
+        goal,
+        stream,
+        window_summary_channel=args.window_summary_channel,
+    )
     costs = lightweight_structural_action_costs(stream)
 
     trajectory_id = str(traj.get("trajectory_id", f"traj_{id(traj)}"))
@@ -695,6 +705,7 @@ def parse_args() -> argparse.Namespace:
                         help="Max steps per trajectory (0 = all).")
     parser.add_argument("--step-stride", type=int, default=1,
                         help="Only process every Nth step per trajectory.")
+    parser.add_argument("--window-summary-channel", choices=["legacy", "action_frequency"], default="legacy")
     parser.add_argument("--keep-text", action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--save-every", type=int, default=25)

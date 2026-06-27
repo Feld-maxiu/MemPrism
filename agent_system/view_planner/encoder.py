@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from collections import Counter
 from typing import Any, Dict, List, Optional
 
 import torch
@@ -39,6 +40,7 @@ from agent_system.event_stream.events import OutcomeType
 
 DEFAULT_MINILM_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 DEFAULT_MINILM_CACHE_FOLDER = "/home/Administrator/models"
+WINDOW_SUMMARY_CHANNELS = ("legacy", "action_frequency")
 GLOBAL_STATS_KEYS = [
     "failure_ratio",
     "state_change_ratio",
@@ -210,60 +212,55 @@ def extract_global_stats(
 
 
 class EventWindowSummarizer:
-    def __init__(self, window_size: int = 8, output_dim: int = 128):
+    def __init__(self, window_size: int = 8, output_dim: int = 128, channel: str = "legacy"):
+        if channel not in WINDOW_SUMMARY_CHANNELS:
+            raise ValueError(f"channel must be one of {WINDOW_SUMMARY_CHANNELS}, got {channel!r}")
         self.window_size = window_size
         self.output_dim = output_dim
+        self.channel = channel
 
-    def summarize(
+    @staticmethod
+    def _normalize_action_signature(action: Any) -> str:
+        if action is None:
+            return ""
+        text = str(action).strip().lower()
+        return " ".join(text.split())
+
+    @staticmethod
+    def _primary_action_index(act_type: Optional[str]) -> Optional[int]:
+        if act_type is None:
+            return None
+        order = [
+            "click",
+            "input",
+            "modify",
+            "submit",
+            "retrieve",
+            "fix",
+            "navigate",
+            "other",
+        ]
+        try:
+            return order.index(act_type)
+        except ValueError:
+            return order.index("other")
+
+    def _legacy_action_features(
         self,
-        stream: EventStream,
-        env_idx: int = 0,
-    ) -> torch.Tensor:
-        raw_events, structured_events = stream.get_env_stream(env_idx)
-        n = len(raw_events)
-        start = max(0, n - self.window_size)
-
+        structured_events: List[Any],
+        start: int,
+        n: int,
+        total: int,
+    ) -> List[float]:
         act_counts = [0.0] * 8
-        outcome_counts = [0.0] * 3
-        entity_list: List[str] = []
-        delta_count = 0.0
-        exception_streak = 0.0
-        no_change_streak = 0.0
-        max_exception_streak = 0.0
-        max_no_change_streak = 0.0
-        recency_weighted_change = 0.0
-        recency_weighted_exception = 0.0
-        step_weights = 0.0
         action_transition_counts = [[0.0] * 8 for _ in range(8)]
         previous_action_index: Optional[int] = None
-        total = max(1, n - start)
 
-        def _primary_action_index(act_type: Optional[str]) -> Optional[int]:
-            if act_type is None:
-                return None
-            order = [
-                "click",
-                "input",
-                "modify",
-                "submit",
-                "retrieve",
-                "fix",
-                "navigate",
-                "other",
-            ]
-            try:
-                return order.index(act_type)
-            except ValueError:
-                return order.index("other")
-
-        for relative_index, i in enumerate(range(start, n), start=1):
+        for i in range(start, n):
             se = structured_events[i] if i < len(structured_events) else None
             if se is None:
                 previous_action_index = None
-                exception_streak = 0.0
-                no_change_streak = 0.0
                 continue
-
             if hasattr(se, "act_type") and se.act_type is not None:
                 act = se.act_type
                 if act == "click":
@@ -282,12 +279,71 @@ class EventWindowSummarizer:
                     act_counts[6] += 1
                 if act == "other":
                     act_counts[7] += 1
-                current_action_index = _primary_action_index(act)
+                current_action_index = self._primary_action_index(act)
                 if previous_action_index is not None and current_action_index is not None:
                     action_transition_counts[previous_action_index][current_action_index] += 1.0
                 previous_action_index = current_action_index
             else:
                 previous_action_index = None
+
+        features: List[float] = []
+        features.extend(c / total for c in act_counts)
+        flat_transitions = [value / max(1, total - 1) for row in action_transition_counts for value in row]
+        features.extend(flat_transitions)
+        return features
+
+    def _action_frequency_features(
+        self,
+        raw_events: List[Any],
+        start: int,
+        n: int,
+        total: int,
+    ) -> List[float]:
+        recent_actions: List[str] = []
+        for i in range(start, n):
+            raw = raw_events[i] if i < len(raw_events) else None
+            if raw is None:
+                continue
+            action_key = self._normalize_action_signature(getattr(raw, "a_t", None))
+            if action_key:
+                recent_actions.append(action_key)
+
+        action_counts = Counter(recent_actions)
+        top_action_freqs = sorted(
+            (count / total for count in action_counts.values()),
+            reverse=True,
+        )[:8]
+        if len(top_action_freqs) < 8:
+            top_action_freqs.extend([0.0] * (8 - len(top_action_freqs)))
+        return top_action_freqs
+
+    def summarize(
+        self,
+        stream: EventStream,
+        env_idx: int = 0,
+    ) -> torch.Tensor:
+        raw_events, structured_events = stream.get_env_stream(env_idx)
+        n = len(raw_events)
+        start = max(0, n - self.window_size)
+
+        outcome_counts = [0.0] * 3
+        entity_list: List[str] = []
+        delta_count = 0.0
+        exception_streak = 0.0
+        no_change_streak = 0.0
+        max_exception_streak = 0.0
+        max_no_change_streak = 0.0
+        recency_weighted_change = 0.0
+        recency_weighted_exception = 0.0
+        step_weights = 0.0
+        total = max(1, n - start)
+
+        for relative_index, i in enumerate(range(start, n), start=1):
+            se = structured_events[i] if i < len(structured_events) else None
+            if se is None:
+                exception_streak = 0.0
+                no_change_streak = 0.0
+                continue
 
             if hasattr(se, "outcome_type") and se.outcome_type is not None:
                 out = se.outcome_type
@@ -327,7 +383,10 @@ class EventWindowSummarizer:
                 recency_weighted_exception += weight
 
         features: List[float] = []
-        features.extend(c / total for c in act_counts)
+        if self.channel == "legacy":
+            features.extend(self._legacy_action_features(structured_events, start, n, total))
+        else:
+            features.extend(self._action_frequency_features(raw_events, start, n, total))
         features.extend(c / total for c in outcome_counts)
         features.extend([
             len(set(entity_list)) / max(1, total),
@@ -338,8 +397,6 @@ class EventWindowSummarizer:
             recency_weighted_change / max(step_weights, 1e-6),
             recency_weighted_exception / max(step_weights, 1e-6),
         ])
-        flat_transitions = [value / max(1, total - 1) for row in action_transition_counts for value in row]
-        features.extend(flat_transitions)
 
         vec = torch.tensor(features, dtype=torch.float32)
         if vec.numel() < self.output_dim:

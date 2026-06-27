@@ -222,6 +222,12 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument("--recent-trace-steps", type=int, default=4)
     parser.add_argument(
+        "--window-summary-channel",
+        choices=["legacy", "action_frequency"],
+        default="legacy",
+        help="Window-summary encoder channel. Keep ALFWorld on legacy to stay compatible with existing checkpoints.",
+    )
+    parser.add_argument(
         "--task-history-format",
         choices=["verbose", "obs_action"],
         default="verbose",
@@ -1460,7 +1466,7 @@ def main() -> int:
     metrics_path = args.output_dir / "metrics.jsonl"
     best_score: Optional[float] = checkpoint_metric_score(args.output_dir / "best.pt")
     compiler = OpticCompiler()
-    summarizer = EventWindowSummarizer(window_size=8, output_dim=128)
+    summarizer = EventWindowSummarizer(window_size=8, output_dim=128, channel=args.window_summary_channel)
     text_encoder = MiniLMTextEncoder()
 
     print(f"device={device}, train_mode={args.train_mode}, trainable_tensors={len(trainable)}")

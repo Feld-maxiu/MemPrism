@@ -92,6 +92,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--phi-timeout", type=int, default=300)
 
     parser.add_argument("--recent-trace-steps", type=int, default=4)
+    parser.add_argument("--window-summary-channel", choices=["legacy", "action_frequency"], default="legacy")
     parser.add_argument("--task-history-format", choices=["verbose", "obs_action"], default="verbose")
     parser.add_argument("--disable-recent-trace", action="store_true")
     parser.add_argument("--vlm-image-max-side", type=int, default=672)
@@ -169,7 +170,7 @@ def main() -> int:
     freeze_model(ref_model)
 
     compiler = OpticCompiler()
-    summarizer = EventWindowSummarizer(window_size=8, output_dim=128)
+    summarizer = EventWindowSummarizer(window_size=8, output_dim=128, channel=args.window_summary_channel)
     text_encoder = MiniLMTextEncoder()
 
     client = None

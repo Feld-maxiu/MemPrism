@@ -230,6 +230,66 @@ class TestEncoder:
         assert summary.dtype == torch.float32
         assert torch.count_nonzero(summary).item() > 0
 
+    def test_event_window_summarizer_uses_top_action_frequency_signature(self):
+        stream = EventStream(batch_size=1)
+        actions = [
+            "look",
+            "look",
+            "open drawer 1",
+            "look",
+            "inventory",
+            "open drawer 1",
+            "inventory",
+            "look",
+        ]
+        for idx, action in enumerate(actions):
+            raw = RawEvent(
+                o_t=f"obs_{idx}",
+                a_t=action,
+                y_t=f"result_{idx}",
+                r_t=0.0,
+            )
+            # Use a flat act_type to show the signature comes from raw actions,
+            # not the coarse structured category.
+            se = StructuredEvent(
+                time=float(idx),
+                entity=f"entity_{idx % 2}",
+                act_type="other",
+                outcome_type=OutcomeType.NO_OBSERVED_CHANGE,
+                delta_s=[],
+            )
+            stream.append(raw, se, env_idx=0)
+
+        summarizer = EventWindowSummarizer(window_size=8, output_dim=128, channel="action_frequency")
+        summary = summarizer.summarize(stream, env_idx=0)
+
+        expected = torch.tensor([0.5, 0.25, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=torch.float32)
+        assert torch.allclose(summary[:8], expected)
+
+    def test_event_window_summarizer_legacy_channel_uses_structured_action_types(self):
+        stream = EventStream(batch_size=1)
+        for idx, action in enumerate(["look", "open drawer 1", "inventory", "look"]):
+            raw = RawEvent(
+                o_t=f"obs_{idx}",
+                a_t=action,
+                y_t=f"result_{idx}",
+                r_t=0.0,
+            )
+            se = StructuredEvent(
+                time=float(idx),
+                entity=f"entity_{idx % 2}",
+                act_type="click" if idx % 2 == 0 else "input",
+                outcome_type=OutcomeType.NO_OBSERVED_CHANGE,
+                delta_s=[],
+            )
+            stream.append(raw, se, env_idx=0)
+
+        summarizer = EventWindowSummarizer(window_size=8, output_dim=128, channel="legacy")
+        summary = summarizer.summarize(stream, env_idx=0)
+
+        expected = torch.tensor([0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=torch.float32)
+        assert torch.allclose(summary[:8], expected)
+
     def test_event_window_summarizer_empty(self):
         stream = EventStream(batch_size=1)
         summarizer = EventWindowSummarizer(window_size=8, output_dim=128)
