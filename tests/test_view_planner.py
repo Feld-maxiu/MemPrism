@@ -64,6 +64,7 @@ from agent_system.view_planner.training.reference_actions import (
     canonicalize_action,
 )
 from agent_system.view_planner.training.teacher import (
+    build_action_conditioned_view_teacher_prompt,
     normalize_teacher_distribution,
     teacher_distribution_to_dense,
 )
@@ -411,6 +412,24 @@ class TestNewTrainingFlowHelpers:
         assert abs(sum(x.score for x in dist) - 1.0) < 1e-6
         assert len(dense) == 144
         assert abs(sum(dense) - 1.0) < 1e-6
+
+    def test_dependency_chain_teacher_prompt_matches_current_anchor_semantics(self):
+        prompt = build_action_conditioned_view_teacher_prompt(
+            observation="mug is now in cabinet 2",
+            goal="put mug 1 in cabinet 2",
+            event_stream="step 1 take mug; step 2 put mug in cabinet",
+            reference_next_action={"action": "look"},
+            top_k=3,
+        )
+
+        assert "goal completion or the reference next action" in prompt
+        assert "current/latest event as anchor" in prompt
+        assert "immediate previous event first" in prompt
+        assert "coarse: up to 6 chain events" in prompt
+        assert "medium: up to 8 chain events" in prompt
+        assert "fine: up to 10 chain events" in prompt
+        assert "window/filter only affect extra historical candidates" in prompt
+        assert "latest exception, latest no_observed_change" not in prompt
 
 
 class TestOfflineLabeler:

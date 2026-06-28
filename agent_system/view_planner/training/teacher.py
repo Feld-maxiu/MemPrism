@@ -170,18 +170,20 @@ def build_action_conditioned_view_teacher_prompt(
     "   - Entity identity is not the organizing principle — the question "
     "is about action patterns or step ordering instead.\n\n"
 
-    "4. DependencyChain — Q: \"Does the next action depend on understanding "
-    "WHY the current situation arose (linking back to earlier events)?\"\n"
-    "   key = anchor event (latest exception, latest no_observed_change, "
-    "or latest task-entity event)\n"
-    "   value = linked previous events by same-entity, prior-state, "
-    "same-action, or precondition-context relations\n"
+    "4. DependencyChain — Q: \"Does goal completion or the reference next "
+    "action depend on explaining the current/latest event by linking it to "
+    "relevant prior events?\"\n"
+    "   key = current/latest event as anchor\n"
+    "   value = linked previous events, with the immediate previous event "
+    "first, then same-entity or shared state/delta-key-prefix events, then "
+    "nearest earlier context events\n"
     '   e.g. Step 10: put mug in cabinet | exception\n'
-    '          linked: Step 8: take mug (same_entity: mug)\n'
-    '                  Step 7: go cabinet (state_update_context)\n'
-    '                  Step 3: put mug in cabinet | exception '
-    "(same_action_entity)\n"
+    '          linked: Step 9: open cabinet (immediate previous event first)\n'
+    '                  Step 8: take mug (same_entity: mug)\n'
+    '                  Step 7: go cabinet (shared state/delta key prefix)\n'
     "   PREFER when:\n"
+    "   - Goal completion or the reference next action requires explaining "
+    "why the current/latest event happened in terms of earlier events.\n"
     "   - The reference next action is a recovery, a workaround, or a "
     "departure from the obvious next step — especially after an exception "
     "or a no_observed_change run.\n"
@@ -214,7 +216,10 @@ def build_action_conditioned_view_teacher_prompt(
     "discriminative evidence. Use all only when the contrast between "
     "different outcome types is itself important. Do not use all as a "
     "default for safety — if only exceptions or only state_updates matter "
-    "for the signal, filter accordingly.\n\n"
+    "for the signal, filter accordingly.\n"
+    "For DependencyChain, current/latest event and immediate previous event "
+    "are always preserved from the full unfiltered stream; window/filter "
+    "only affect extra historical candidates.\n\n"
 
     "=== gamma: rendering granularity ===\n"
     "fine: preserve all selected events/items. Use when exact order, "
@@ -252,9 +257,10 @@ def build_action_conditioned_view_teacher_prompt(
     "EntityState: coarse shows initial -> latest plus key intermediate "
     "values; medium shows all distinct value changes; fine shows every "
     "state_update with source step/action.\n"
-    "DependencyChain: coarse shows the anchor and the top link for each "
-    "key relation type; medium shows the top 2-3 links per important "
-    "relation type; fine shows all ranked links within the selected scope.\n\n"
+    "DependencyChain: coarse: up to 6 chain events; medium: up to 8 chain "
+    "events; fine: up to 10 chain events. All granularities keep the "
+    "current/latest anchor and prioritize the immediate previous event "
+    "before additional linked history.\n\n"
 
     "=== COST TIE-BREAK (Phase 2 only) ===\n"
     "Apply ONLY when two or more view candidates are equally discriminative "
