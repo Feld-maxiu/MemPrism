@@ -52,10 +52,7 @@ Now it’s your turn to take one action for the current step.
 You should first reason step-by-step about the current situation, then choose the admissible action that best advances the shopping goal.
 
 Your reasoning MUST be enclosed within <think> </think> tags.
-Your action MUST be enclosed within <action> </action> tags.
-
-If the admissible action list contains search[<your query>], replace <your query> with a concrete search query.
-For click actions, your action must exactly copy one listed click action."""
+Your action MUST be enclosed within <action> </action> tags."""
 
 
 @dataclass

@@ -196,6 +196,20 @@ def test_format_react_prompt_quotes_actions_like_gigpo_env_manager():
     assert "'click[Buy Now]'," in prompt
 
 
+def test_format_react_prompt_has_no_extra_action_format_instructions():
+    prompt = format_react_prompt(
+        task_description="buy a red mug",
+        step_count=0,
+        action_history="None.",
+        current_step=1,
+        current_observation="Search",
+        available_actions=["search[<your query>]", "click[Buy Now]"],
+    )
+
+    assert "replace <your query>" not in prompt
+    assert "exactly copy one listed click action" not in prompt
+
+
 def test_parse_args_defaults_match_gigpo_webshop_except_model(monkeypatch):
     monkeypatch.setattr("sys.argv", ["evaluate_react_webshop_qwen.py"])
 
