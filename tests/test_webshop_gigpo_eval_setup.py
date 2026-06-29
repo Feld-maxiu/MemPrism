@@ -1,4 +1,6 @@
+import importlib.util
 from pathlib import Path
+from unittest.mock import patch
 
 
 def test_simple_memory_fetch_normalizes_newlines():
@@ -56,3 +58,31 @@ def test_webshop_eval_script_uses_expected_gigpo_defaults():
     assert 'data.max_response_length="${MAX_RESPONSE_LENGTH}"' in script_text
     assert 'trainer.n_gpus_per_node=4' in script_text
     assert 'actor_rollout_ref.rollout.tensor_model_parallel_size=4' in script_text
+
+
+def test_resolve_webshop_data_paths_falls_back_to_full_files_when_small_files_missing():
+    module_path = Path("agent_system/environments/env_package/webshop/path_utils.py")
+    spec = importlib.util.spec_from_file_location("webshop_path_utils", module_path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec is not None
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    resolve_webshop_data_paths = module.resolve_webshop_data_paths
+
+    data_root = "/cache/webshop/data"
+    existing_paths = {
+        "/cache/webshop/data/items_shuffle.json",
+        "/cache/webshop/data/items_ins_v2.json",
+    }
+    normalize = lambda path: path.replace("\\", "/")
+
+    with patch.object(module.os.path, "isdir", side_effect=lambda path: normalize(path) == data_root):
+        with patch.object(module.os.path, "exists", side_effect=lambda path: normalize(path) in existing_paths):
+            file_path, attr_path = resolve_webshop_data_paths(
+                use_small=True,
+                data_root="/cache/webshop",
+                package_data_dir="/missing/package_data",
+            )
+
+    assert normalize(file_path) == "/cache/webshop/data/items_shuffle.json"
+    assert normalize(attr_path) == "/cache/webshop/data/items_ins_v2.json"

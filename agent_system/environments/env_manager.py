@@ -701,12 +701,13 @@ def make_envs(config):
         return envs, val_envs
     elif "webshop" in config.env.env_name.lower():
         from agent_system.environments.env_package.webshop import build_webshop_envs, webshop_projection
-        if config.env.webshop.use_small:
-            file_path = os.path.join(os.path.dirname(__file__), 'env_package/webshop/webshop/data/items_shuffle_1000.json')
-            attr_path = os.path.join(os.path.dirname(__file__), 'env_package/webshop/webshop/data/items_ins_v2_1000.json')
-        else:
-            file_path = os.path.join(os.path.dirname(__file__), 'env_package/webshop/webshop/data/items_shuffle.json')
-            attr_path = os.path.join(os.path.dirname(__file__), 'env_package/webshop/webshop/data/items_ins_v2.json')
+        from agent_system.environments.env_package.webshop.path_utils import (
+            resolve_webshop_data_paths,
+        )
+
+        file_path, attr_path = resolve_webshop_data_paths(
+            use_small=config.env.webshop.use_small,
+        )
         env_kwargs = {
                     'observation_mode': 'text', 
                     'num_products': None, 
