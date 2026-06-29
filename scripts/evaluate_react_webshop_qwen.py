@@ -34,7 +34,7 @@ DEFAULT_HUMAN_GOALS = 0
 DEFAULT_MAX_REPROMPTS = 0
 DEFAULT_CLICK_ITEM_NAME = 0
 
-PROMPT_TEMPLATE = """You are an expert autonomous agent operating in the WebShop e-commerce environment.
+_LEGACY_REQUEST_PROMPT_TEMPLATE = """You are an expert autonomous agent operating in the WebShop e-commerce environment.
 Your task is to: {task_description}.
 
 ## Current Progress
@@ -54,6 +54,35 @@ You should first reason step-by-step about the current situation, then choose th
 Your reasoning MUST be enclosed within <think> </think> tags.
 Your action MUST be enclosed within <action> </action> tags."""
 
+PROMPT_TEMPLATE_NO_HIS = """
+You are an expert autonomous agent operating in the WebShop e-commerce environment. 
+Your task is to: {task_description}.
+Your current observation is: {current_observation}.
+Your admissible actions of the current situation are: 
+[
+{available_actions}
+].
+
+Now it's your turn to take one action for the current step.
+You should first reason step-by-step about the current situation, then think carefully which admissible action best advances the shopping goal. This reasoning process MUST be enclosed within <think> </think> tags. 
+Once you've finished your reasoning, you should choose an admissible action for current step and present it within <action> </action> tags.
+"""
+
+PROMPT_TEMPLATE = """
+You are an expert autonomous agent operating in the WebShop e-commerce environment.
+Your task is to: {task_description}.
+Prior to this step, you have already taken {step_count} step(s). Below are the most recent {history_length} observations and the corresponding actions you took: {action_history}
+You are now at step {current_step} and your current observation is: {current_observation}.
+Your admissible actions of the current situation are: 
+[
+{available_actions}
+].
+
+Now it's your turn to take one action for the current step.
+You should first reason step-by-step about the current situation, then think carefully which admissible action best advances the shopping goal. This reasoning process MUST be enclosed within <think> </think> tags. 
+Once you've finished your reasoning, you should choose an admissible action for current step and present it within <action> </action> tags.
+"""
+
 
 @dataclass
 class EpisodeResult:
@@ -68,18 +97,16 @@ class EpisodeResult:
 
 
 def build_action_history(history: Sequence[tuple[str, str]], history_length: int = 2) -> str:
-    """Render the most recent observation/action pairs for the prompt."""
+    """Render history exactly like GiGPO SimpleMemory.fetch for one environment."""
     if not history or history_length <= 0:
-        return "None."
+        return ""
 
-    recent = history[-history_length:]
     lines: list[str] = []
-    first_step = len(history) - len(recent) + 1
-    for offset, (observation, action) in enumerate(recent):
-        step_no = first_step + offset
-        lines.append(f"Observation {step_no}:\n{observation}")
-        lines.append(f"Action {step_no}:\n{action}")
-    return "\n\n".join(lines)
+    for observation, action in history[-history_length:]:
+        clean_observation = observation.replace("\n", " ")
+        clean_action = action.replace("\n", " ")
+        lines.append(f"[Observation]: {clean_observation} [Action]: {clean_action}")
+    return "\n".join(lines)
 
 
 def format_react_prompt(
@@ -92,7 +119,15 @@ def format_react_prompt(
     available_actions: Sequence[str],
     history_length: int = 2,
 ) -> str:
-    """Fill the exact ReAct prompt requested for WebShop baseline evaluation."""
+    """Fill the GiGPO WebShop ReAct prompt template."""
+    available_actions_text = format_available_actions_for_prompt(available_actions)
+    if step_count <= 0 or history_length <= 0:
+        return PROMPT_TEMPLATE_NO_HIS.format(
+            task_description=task_description,
+            current_observation=current_observation,
+            available_actions=available_actions_text,
+        )
+
     return PROMPT_TEMPLATE.format(
         task_description=task_description,
         step_count=step_count,
@@ -100,7 +135,7 @@ def format_react_prompt(
         action_history=action_history,
         current_step=current_step,
         current_observation=current_observation,
-        available_actions=format_available_actions_for_prompt(available_actions),
+        available_actions=available_actions_text,
     )
 
 
@@ -110,16 +145,26 @@ def format_available_actions_for_prompt(available_actions: Sequence[str]) -> str
 
 
 def choose_admissible_action(response: str, available_actions: Sequence[str]) -> tuple[str, bool]:
-    """Extract <action>...</action> and verify it exactly matches an admissible action."""
-    match = re.search(r"<action>\s*(.*?)\s*</action>", response, flags=re.IGNORECASE | re.DOTALL)
-    extracted = match.group(1).strip() if match else "__invalid__"
-    if extracted in available_actions:
-        return extracted, True
-    if "search[<your query>]" in available_actions:
-        search_match = re.fullmatch(r"search\[(.+)\]", extracted, flags=re.IGNORECASE | re.DOTALL)
-        if search_match and search_match.group(1).strip() and search_match.group(1).strip() != "<your query>":
-            return extracted, True
-    return extracted, False
+    """Project model text with GiGPO's WebShop projection function."""
+    del available_actions
+    original = response
+    lowered = response.lower()
+    start_tag = "<action>"
+    end_tag = "</action>"
+    start_idx = lowered.find(start_tag)
+    end_idx = lowered.find(end_tag)
+    valid = start_idx != -1 and end_idx != -1
+    if valid:
+        action = lowered[start_idx + len(start_tag) : end_idx].strip().lower()
+    else:
+        action = lowered[-20:]
+
+    if original.find("<think>") == -1 or original.find("</think>") == -1:
+        valid = False
+    if re.search(r"[\u4e00-\u9fff]", original):
+        valid = False
+
+    return action, bool(valid)
 
 
 def format_paper_webshop_actions(available_info: dict) -> list[str]:
@@ -272,8 +317,9 @@ def fit_prompt_to_budget(
     if token_count(tokenizer, prompt) <= max_prompt_length:
         return prompt
 
-    actions_tokens = token_count(tokenizer, "\n".join(available_actions))
-    fixed_budget = token_count(tokenizer, PROMPT_TEMPLATE) + token_count(tokenizer, task_description) + actions_tokens
+    actions_tokens = token_count(tokenizer, format_available_actions_for_prompt(available_actions))
+    template_tokens = max(token_count(tokenizer, PROMPT_TEMPLATE), token_count(tokenizer, PROMPT_TEMPLATE_NO_HIS))
+    fixed_budget = template_tokens + token_count(tokenizer, task_description) + actions_tokens
     variable_budget = max(512, max_prompt_length - fixed_budget)
     history_budget = min(1024, max(128, variable_budget // 4))
     observation_budget = max(256, variable_budget - history_budget)

@@ -19,49 +19,46 @@ from scripts.evaluate_react_webshop_qwen import (
 
 def test_build_action_history_keeps_most_recent_pairs():
     history = [
-        ("obs0", "act0"),
-        ("obs1", "act1"),
-        ("obs2", "act2"),
+        ("obs0\nline", "act0"),
+        ("obs1\nline", "act1"),
+        ("obs2", "act2\nline"),
     ]
 
     rendered = build_action_history(history, history_length=2)
 
     assert "obs0" not in rendered
     assert "act0" not in rendered
-    assert "obs1" in rendered
-    assert "act1" in rendered
-    assert "obs2" in rendered
-    assert "act2" in rendered
+    assert rendered == "[Observation]: obs1 line [Action]: act1\n[Observation]: obs2 [Action]: act2 line"
 
 
-def test_choose_admissible_action_requires_exact_available_action():
-    available_actions = ["search[red mug]", "click[buy now]"]
-    response = "<think>I should search first.</think><action>search[red mug]</action>"
-
-    action, valid = choose_admissible_action(response, available_actions)
-
-    assert action == "search[red mug]"
-    assert valid is True
-
-
-def test_choose_admissible_action_marks_invalid_action():
+def test_choose_admissible_action_uses_gigpo_projection_without_admissible_match():
     available_actions = ["search[red mug]", "click[buy now]"]
     response = "<think>I should search first.</think><action>search[blue mug]</action>"
 
     action, valid = choose_admissible_action(response, available_actions)
 
     assert action == "search[blue mug]"
+    assert valid is True
+
+
+def test_choose_admissible_action_requires_think_tags_like_gigpo_projection():
+    available_actions = ["search[red mug]", "click[buy now]"]
+    response = "<action>search[red mug]</action>"
+
+    action, valid = choose_admissible_action(response, available_actions)
+
+    assert action == "search[red mug]"
     assert valid is False
 
 
-def test_choose_admissible_action_accepts_free_form_search_placeholder():
+def test_choose_admissible_action_rejects_chinese_like_gigpo_projection():
     available_actions = ["search[<your query>]"]
-    response = "<think>Use core words.</think><action>search[red mug under 20]</action>"
+    response = "<think>我应该搜索。</think><action>search[red mug under 20]</action>"
 
     action, valid = choose_admissible_action(response, available_actions)
 
     assert action == "search[red mug under 20]"
-    assert valid is True
+    assert valid is False
 
 
 def test_format_paper_webshop_actions_uses_free_search_and_raw_clickables():
@@ -80,22 +77,42 @@ def test_format_paper_webshop_actions_uses_free_search_and_raw_clickables():
     ]
 
 
-def test_format_react_prompt_matches_requested_template_fields():
+def test_format_react_prompt_uses_gigpo_history_template_after_first_step():
     prompt = format_react_prompt(
         task_description="buy a red mug",
         step_count=1,
-        action_history="Observation 0: start\nAction 0: search[red mug]",
+        action_history="[Observation]: start [Action]: search[red mug]",
         current_step=2,
         current_observation="search results",
         available_actions=["click[item]", "click[buy now]"],
     )
 
     assert "Your task is to: buy a red mug." in prompt
-    assert "Prior to this step, you have already taken 1 step(s)." in prompt
+    assert (
+        "Prior to this step, you have already taken 1 step(s). Below are the most recent 2 observations"
+        in prompt
+    )
     assert "history_length} observations" not in prompt
+    assert "## Current Progress" not in prompt
     assert "click[item]" in prompt
-    assert "<think> </think>" in prompt
-    assert "<action> </action>" in prompt
+    assert "This reasoning process MUST be enclosed within <think> </think> tags." in prompt
+    assert "present it within <action> </action> tags." in prompt
+
+
+def test_format_react_prompt_uses_gigpo_no_history_template_on_first_step():
+    prompt = format_react_prompt(
+        task_description="buy a red mug",
+        step_count=0,
+        action_history="",
+        current_step=1,
+        current_observation="'Search'",
+        available_actions=["search[<your query>]", "click[Buy Now]"],
+    )
+
+    assert "Prior to this step" not in prompt
+    assert "Your current observation is: 'Search'." in prompt
+    assert "'search[<your query>]'," in prompt
+    assert "'click[Buy Now]'," in prompt
 
 
 def test_gigpo_task_extraction_and_observation_formatting_remove_instruction():
@@ -249,8 +266,8 @@ def test_select_action_with_reprompt_uses_second_valid_response():
     class FakePolicy:
         def __init__(self):
             self.responses = [
-                "<think>Try a wrong search.</think><action>search[blue mug]</action>",
-                "<think>Use the exact valid search.</think><action>search[red mug]</action>",
+                "<action>search[blue mug]</action>",
+                "<think>Use tagged search.</think><action>search[red mug]</action>",
             ]
             self.prompts = []
 
@@ -269,7 +286,7 @@ def test_select_action_with_reprompt_uses_second_valid_response():
 
     assert action == "search[red mug]"
     assert valid is True
-    assert "Use the exact valid search" in response
+    assert "Use tagged search" in response
     assert reprompts == 1
     assert len(policy.prompts) == 2
     assert "not an admissible action" in policy.prompts[1]
