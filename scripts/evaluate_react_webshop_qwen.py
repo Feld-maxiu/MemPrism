@@ -25,6 +25,7 @@ from typing import Iterable, Sequence
 DEFAULT_MODEL_PATH = "/home/Administrator/models/Qwen2.5-VL-7B-Instruct"
 DEFAULT_DATA_ROOT = "/home/Administrator/.cache/webshop"
 DEFAULT_OUTPUT_PATH = "results/webshop_react_qwen25vl7b_baseline.jsonl"
+DEFAULT_TENSOR_PARALLEL_SIZE = 4
 
 PROMPT_TEMPLATE = """You are an expert autonomous agent operating in the WebShop e-commerce environment.
 Your task is to: {task_description}.
@@ -57,6 +58,7 @@ class EpisodeResult:
     success: bool
     steps: int
     invalid_actions: int
+    reprompts: int
     elapsed_sec: float
 
 
@@ -104,6 +106,43 @@ def choose_admissible_action(response: str, available_actions: Sequence[str]) ->
     if extracted in available_actions:
         return extracted, True
     return extracted, False
+
+
+def build_reprompt_prompt(
+    prompt: str,
+    response: str,
+    invalid_action: str,
+    available_actions: Sequence[str],
+) -> str:
+    return (
+        f"{prompt}\n\n"
+        "Your previous response did not choose an admissible action.\n"
+        "The extracted action is not an admissible action.\n"
+        f"Previous response:\n{response}\n\n"
+        f"Extracted invalid action:\n{invalid_action}\n\n"
+        "Choose exactly one action from this admissible action list, with no changes in spelling, "
+        "case, spaces, or brackets:\n"
+        f"[{chr(10).join(available_actions)}]\n\n"
+        "Return your corrected reasoning in <think> </think> tags and your corrected action in "
+        "<action> </action> tags."
+    )
+
+
+def select_action_with_reprompt(
+    policy,
+    prompt: str,
+    available_actions: Sequence[str],
+    max_reprompts: int,
+) -> tuple[str, bool, str, int]:
+    response = policy.generate(prompt)
+    action, valid = choose_admissible_action(response, available_actions)
+    reprompts = 0
+    while not valid and reprompts < max_reprompts:
+        reprompts += 1
+        reprompt = build_reprompt_prompt(prompt, response, action, available_actions)
+        response = policy.generate(reprompt)
+        action, valid = choose_admissible_action(response, available_actions)
+    return action, valid, response, reprompts
 
 
 def token_count(tokenizer, text: str) -> int:
@@ -256,6 +295,74 @@ class QwenPolicy:
         return decoder(new_tokens, skip_special_tokens=True)[0].strip()
 
 
+class VllmQwenPolicy:
+    """vLLM generation wrapper. Default path for the 4xA100 server."""
+
+    def __init__(
+        self,
+        model_path: str,
+        max_response_length: int,
+        temperature: float,
+        top_p: float,
+        tensor_parallel_size: int,
+        gpu_memory_utilization: float,
+        dtype: str,
+        max_model_len: int,
+        trust_remote_code: bool,
+    ) -> None:
+        from vllm import LLM, SamplingParams
+
+        self.max_response_length = max_response_length
+        self.temperature = temperature
+        self.top_p = top_p
+        self.sampling_params_cls = SamplingParams
+        self.llm = LLM(
+            model=model_path,
+            tensor_parallel_size=tensor_parallel_size,
+            gpu_memory_utilization=gpu_memory_utilization,
+            dtype=dtype,
+            max_model_len=max_model_len,
+            trust_remote_code=trust_remote_code,
+        )
+        self.tokenizer = self.llm.get_tokenizer()
+
+    def _chat_text(self, prompt: str) -> str:
+        messages = [{"role": "user", "content": prompt}]
+        return self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+
+    def generate(self, prompt: str) -> str:
+        sampling_params = self.sampling_params_cls(
+            max_tokens=self.max_response_length,
+            temperature=self.temperature,
+            top_p=self.top_p,
+        )
+        outputs = self.llm.generate([self._chat_text(prompt)], sampling_params, use_tqdm=False)
+        return outputs[0].outputs[0].text.strip()
+
+
+def build_policy(args):
+    if args.inference_backend == "vllm":
+        return VllmQwenPolicy(
+            args.model_path,
+            max_response_length=args.max_response_length,
+            temperature=args.temperature,
+            top_p=args.top_p,
+            tensor_parallel_size=args.tensor_parallel_size,
+            gpu_memory_utilization=args.gpu_memory_utilization,
+            dtype=args.dtype,
+            max_model_len=args.max_model_len,
+            trust_remote_code=args.trust_remote_code,
+        )
+    return QwenPolicy(
+        args.model_path,
+        max_response_length=args.max_response_length,
+        temperature=args.temperature,
+        top_p=args.top_p,
+        device_map=args.device_map,
+        trust_remote_code=args.trust_remote_code,
+    )
+
+
 def resolve_data_file(data_root: str | None, explicit_path: str | None, filename: str) -> str | None:
     if explicit_path:
         return explicit_path
@@ -379,6 +486,7 @@ def run_episode(env, policy: QwenPolicy, args, idx: int) -> EpisodeResult:
     goal = info["goal"]
     history: list[tuple[str, str]] = []
     invalid_actions = 0
+    reprompts = 0
     score = 0.0
     done = False
 
@@ -396,15 +504,31 @@ def run_episode(env, policy: QwenPolicy, args, idx: int) -> EpisodeResult:
             history_length=args.history_length,
             max_prompt_length=args.max_prompt_length,
         )
-        response = policy.generate(prompt)
-        action, valid = choose_admissible_action(response, available_actions)
+        action, valid, response, step_reprompts = select_action_with_reprompt(
+            policy,
+            prompt,
+            available_actions,
+            max_reprompts=args.max_reprompts,
+        )
+        reprompts += step_reprompts
         if not valid:
             invalid_actions += 1
         history.append((observation, action))
         observation, reward, done, info = env.step(action)
         score = float(info.get("score", reward))
         if args.verbose:
-            print(json.dumps({"idx": idx, "step": step + 1, "action": action, "valid": valid, "score": score}))
+            print(
+                json.dumps(
+                    {
+                        "idx": idx,
+                        "step": step + 1,
+                        "action": action,
+                        "valid": valid,
+                        "reprompts": step_reprompts,
+                        "score": score,
+                    }
+                )
+            )
         if done:
             break
 
@@ -416,6 +540,7 @@ def run_episode(env, policy: QwenPolicy, args, idx: int) -> EpisodeResult:
         success=success,
         steps=len(history),
         invalid_actions=invalid_actions,
+        reprompts=reprompts,
         elapsed_sec=time.time() - start_time,
     )
 
@@ -439,6 +564,7 @@ def summarize(results: Sequence[EpisodeResult]) -> dict:
         "avg_steps": sum(result.steps for result in results) / n,
         "invalid_action_rate": sum(result.invalid_actions for result in results)
         / max(1, sum(result.steps for result in results)),
+        "avg_reprompts": sum(result.reprompts for result in results) / n,
     }
 
 
@@ -458,8 +584,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-prompt-length", type=int, default=6000)
     parser.add_argument("--max-response-length", type=int, default=1024)
     parser.add_argument("--max-episode-steps", type=int, default=15)
+    parser.add_argument("--max-reprompts", type=int, default=2)
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--top-p", type=float, default=0.95)
+    parser.add_argument("--inference-backend", choices=["vllm", "transformers"], default="vllm")
+    parser.add_argument("--tensor-parallel-size", type=int, default=DEFAULT_TENSOR_PARALLEL_SIZE)
+    parser.add_argument("--gpu-memory-utilization", type=float, default=0.9)
+    parser.add_argument("--dtype", default="bfloat16")
+    parser.add_argument("--max-model-len", type=int, default=8192)
     parser.add_argument("--device-map", default="auto")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--state-format", default="text_rich")
@@ -481,14 +613,7 @@ def main() -> None:
         if args.env_server_url
         else build_webshop_env(args)
     )
-    policy = QwenPolicy(
-        args.model_path,
-        max_response_length=args.max_response_length,
-        temperature=args.temperature,
-        top_p=args.top_p,
-        device_map=args.device_map,
-        trust_remote_code=args.trust_remote_code,
-    )
+    policy = build_policy(args)
 
     if not args.append:
         output = Path(args.output_path)

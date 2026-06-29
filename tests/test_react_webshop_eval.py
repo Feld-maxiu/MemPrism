@@ -3,6 +3,7 @@ from scripts.evaluate_react_webshop_qwen import (
     choose_admissible_action,
     format_react_prompt,
     normalize_env_server_url,
+    select_action_with_reprompt,
 )
 
 
@@ -63,3 +64,33 @@ def test_format_react_prompt_matches_requested_template_fields():
 
 def test_normalize_env_server_url_strips_trailing_slashes():
     assert normalize_env_server_url("http://127.0.0.1:8765///") == "http://127.0.0.1:8765"
+
+
+def test_select_action_with_reprompt_uses_second_valid_response():
+    class FakePolicy:
+        def __init__(self):
+            self.responses = [
+                "<think>Try a wrong search.</think><action>search[blue mug]</action>",
+                "<think>Use the exact valid search.</think><action>search[red mug]</action>",
+            ]
+            self.prompts = []
+
+        def generate(self, prompt):
+            self.prompts.append(prompt)
+            return self.responses.pop(0)
+
+    policy = FakePolicy()
+
+    action, valid, response, reprompts = select_action_with_reprompt(
+        policy,
+        prompt="base prompt",
+        available_actions=["search[red mug]", "click[buy now]"],
+        max_reprompts=1,
+    )
+
+    assert action == "search[red mug]"
+    assert valid is True
+    assert "Use the exact valid search" in response
+    assert reprompts == 1
+    assert len(policy.prompts) == 2
+    assert "not an admissible action" in policy.prompts[1]
