@@ -31,7 +31,7 @@ DEFAULT_TEMPERATURE = 0.4
 DEFAULT_TOP_P = 1.0
 DEFAULT_STATE_FORMAT = "text"
 DEFAULT_HUMAN_GOALS = 0
-DEFAULT_MAX_REPROMPTS = 0
+DEFAULT_MAX_REPROMPTS = 2
 DEFAULT_CLICK_ITEM_NAME = 0
 
 _LEGACY_REQUEST_PROMPT_TEMPLATE = """You are an expert autonomous agent operating in the WebShop e-commerce environment.
@@ -518,13 +518,22 @@ def build_policy(args):
     )
 
 
-def resolve_data_file(data_root: str | None, explicit_path: str | None, filename: str) -> str | None:
+def resolve_data_file(
+    data_root: str | None,
+    explicit_path: str | None,
+    filename: str | None = None,
+    filenames: Sequence[str] | None = None,
+) -> str | None:
     if explicit_path:
         return explicit_path
     if not data_root:
         return None
     root = Path(data_root)
-    candidates = [root / filename, root / "data" / filename]
+    names = tuple(filenames or ((filename,) if filename else ()))
+    candidates = []
+    for name in names:
+        candidates.append(root / "data" / name)
+        candidates.append(root / name)
     for candidate in candidates:
         if candidate.exists():
             return str(candidate)
@@ -557,8 +566,16 @@ def build_webshop_env(args) -> object:
         human_goals=args.human_goals,
         session_prefix=f"{getattr(args, 'split', 'test')}_react_",
         seed=getattr(args, "seed", 0),
-        file_path=resolve_data_file(args.data_root, args.file_path, "items_shuffle_1000.json"),
-        attr_path=resolve_data_file(args.data_root, args.attr_path, "items_ins_v2_1000.json"),
+        file_path=resolve_data_file(
+            args.data_root,
+            args.file_path,
+            filenames=("items_shuffle.json", "items_shuffle_1000.json"),
+        ),
+        attr_path=resolve_data_file(
+            args.data_root,
+            args.attr_path,
+            filenames=("items_ins_v2.json", "items_ins_v2_1000.json"),
+        ),
     )
     return GigpoNativeWebshopWrapper(env)
 

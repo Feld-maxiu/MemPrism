@@ -18,8 +18,15 @@ if WEBSHOP_DATA_ROOT:
 else:
     WEBSHOP_DATA_DIR = join(BASE_DIR, '../data')
 
-DEFAULT_ATTR_PATH = join(WEBSHOP_DATA_DIR, 'items_ins_v2_1000.json')
-DEFAULT_FILE_PATH = join(WEBSHOP_DATA_DIR, 'items_shuffle_1000.json')
+def _first_existing(*filenames):
+    paths = [join(WEBSHOP_DATA_DIR, filename) for filename in filenames]
+    for path in paths:
+        if os.path.exists(path):
+            return path
+    return paths[0]
+
+DEFAULT_ATTR_PATH = _first_existing('items_ins_v2.json', 'items_ins_v2_1000.json')
+DEFAULT_FILE_PATH = _first_existing('items_shuffle.json', 'items_shuffle_1000.json')
 DEFAULT_REVIEW_PATH = join(WEBSHOP_DATA_DIR, 'reviews.json')
 
 FEAT_CONV = join(WEBSHOP_DATA_DIR, 'feat_conv.pt')

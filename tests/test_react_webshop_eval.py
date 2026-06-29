@@ -13,6 +13,7 @@ from scripts.evaluate_react_webshop_qwen import (
     GigpoNativeWebshopWrapper,
     normalize_env_server_url,
     parse_args,
+    resolve_data_file,
     select_action_with_reprompt,
 )
 
@@ -221,6 +222,31 @@ def test_build_webshop_env_constructs_native_web_agent_text_env(monkeypatch):
     assert captured["seed"] == 11
 
 
+def test_resolve_data_file_prefers_webshop_cache_data_filenames(monkeypatch):
+    root = Path("cache_root")
+    shuffle_path = root / "data" / "items_shuffle.json"
+    attr_path = root / "data" / "items_ins_v2.json"
+
+    def fake_exists(path):
+        return path in {shuffle_path, attr_path}
+
+    monkeypatch.setattr(Path, "exists", fake_exists)
+
+    resolved_shuffle = resolve_data_file(
+        str(root),
+        explicit_path=None,
+        filenames=("items_shuffle.json", "items_shuffle_1000.json"),
+    )
+    resolved_attrs = resolve_data_file(
+        str(root),
+        explicit_path=None,
+        filenames=("items_ins_v2.json", "items_ins_v2_1000.json"),
+    )
+
+    assert resolved_shuffle == str(shuffle_path)
+    assert resolved_attrs == str(attr_path)
+
+
 def test_format_react_prompt_quotes_actions_like_gigpo_env_manager():
     prompt = format_react_prompt(
         task_description="buy a red mug",
@@ -258,7 +284,7 @@ def test_parse_args_defaults_match_gigpo_webshop_except_model(monkeypatch):
     assert args.max_response_length == 512
     assert args.max_episode_steps == 15
     assert args.history_length == 2
-    assert args.max_reprompts == 0
+    assert args.max_reprompts == 2
     assert args.temperature == 0.4
     assert args.top_p == 1.0
     assert args.state_format == "text"
