@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from scripts.evaluate_react_webshop_qwen import (
     build_action_history,
     build_trajectory_step_record,
@@ -5,6 +7,7 @@ from scripts.evaluate_react_webshop_qwen import (
     format_paper_webshop_actions,
     format_react_prompt,
     normalize_env_server_url,
+    parse_args,
     select_action_with_reprompt,
 )
 
@@ -88,6 +91,51 @@ def test_format_react_prompt_matches_requested_template_fields():
     assert "click[item]" in prompt
     assert "<think> </think>" in prompt
     assert "<action> </action>" in prompt
+
+
+def test_format_react_prompt_quotes_actions_like_gigpo_env_manager():
+    prompt = format_react_prompt(
+        task_description="buy a red mug",
+        step_count=0,
+        action_history="None.",
+        current_step=1,
+        current_observation="Search",
+        available_actions=["search[<your query>]", "click[Buy Now]"],
+    )
+
+    assert "'search[<your query>]'," in prompt
+    assert "'click[Buy Now]'," in prompt
+
+
+def test_parse_args_defaults_match_gigpo_webshop_except_model(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["evaluate_react_webshop_qwen.py"])
+
+    args = parse_args()
+
+    assert args.max_prompt_length == 4096
+    assert args.max_response_length == 512
+    assert args.max_episode_steps == 15
+    assert args.history_length == 2
+    assert args.max_reprompts == 0
+    assert args.temperature == 0.4
+    assert args.top_p == 1.0
+    assert args.state_format == "text"
+    assert args.human_goals == 0
+    assert args.click_item_name == 0
+
+
+def test_rpc_server_defaults_match_gigpo_webshop_env(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import webshop_env_rpc_server
+
+    monkeypatch.setattr("sys.argv", ["webshop_env_rpc_server.py"])
+
+    args = webshop_env_rpc_server.parse_args()
+
+    assert args.max_episode_steps == 15
+    assert args.state_format == "text"
+    assert args.human_goals == 0
+    assert args.click_item_name == 0
 
 
 def test_normalize_env_server_url_strips_trailing_slashes():

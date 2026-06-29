@@ -16,7 +16,10 @@ from types import SimpleNamespace
 from typing import Any
 
 from evaluate_react_webshop_qwen import (
+    DEFAULT_CLICK_ITEM_NAME,
     DEFAULT_DATA_ROOT,
+    DEFAULT_HUMAN_GOALS,
+    DEFAULT_STATE_FORMAT,
     PaperWebshopActionWrapper,
     configure_webshop_imports,
     resolve_data_file,
@@ -121,10 +124,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--attr-path", default=None)
     parser.add_argument("--split", choices=["test", "eval", "train"], default="test")
     parser.add_argument("--max-episode-steps", type=int, default=15)
-    parser.add_argument("--state-format", default="text_rich")
-    parser.add_argument("--human-goals", type=int, default=1)
+    parser.add_argument("--state-format", default=DEFAULT_STATE_FORMAT)
+    parser.add_argument("--human-goals", type=int, default=DEFAULT_HUMAN_GOALS)
     parser.add_argument("--num-products", type=int, default=None)
-    parser.add_argument("--click-item-name", type=int, default=0)
+    parser.add_argument("--click-item-name", type=int, default=DEFAULT_CLICK_ITEM_NAME)
     parser.add_argument("--ban-buy", type=int, default=0)
     return parser.parse_args()
 

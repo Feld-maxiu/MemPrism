@@ -26,6 +26,14 @@ DEFAULT_MODEL_PATH = "/home/Administrator/models/Qwen2.5-VL-7B-Instruct"
 DEFAULT_DATA_ROOT = "/home/Administrator/.cache/webshop"
 DEFAULT_OUTPUT_PATH = "results/webshop_react_qwen25vl7b_baseline.jsonl"
 DEFAULT_TENSOR_PARALLEL_SIZE = 4
+DEFAULT_MAX_PROMPT_LENGTH = 4096
+DEFAULT_MAX_RESPONSE_LENGTH = 512
+DEFAULT_TEMPERATURE = 0.4
+DEFAULT_TOP_P = 1.0
+DEFAULT_STATE_FORMAT = "text"
+DEFAULT_HUMAN_GOALS = 0
+DEFAULT_MAX_REPROMPTS = 0
+DEFAULT_CLICK_ITEM_NAME = 0
 
 PROMPT_TEMPLATE = """You are an expert autonomous agent operating in the WebShop e-commerce environment.
 Your task is to: {task_description}.
@@ -96,8 +104,13 @@ def format_react_prompt(
         action_history=action_history,
         current_step=current_step,
         current_observation=current_observation,
-        available_actions="\n".join(available_actions),
+        available_actions=format_available_actions_for_prompt(available_actions),
     )
+
+
+def format_available_actions_for_prompt(available_actions: Sequence[str]) -> str:
+    """Render actions the same way the GiGPO WebShop env manager does."""
+    return "\n".join(f"'{action}'," for action in available_actions)
 
 
 def choose_admissible_action(response: str, available_actions: Sequence[str]) -> tuple[str, bool]:
@@ -142,7 +155,7 @@ def build_reprompt_prompt(
         "Choose exactly one action from this admissible action list, with no changes in spelling, "
         "case, spaces, or brackets for click actions. If the list contains search[<your query>], "
         "replace <your query> with a concrete search query:\n"
-        f"[{chr(10).join(available_actions)}]\n\n"
+        f"[{format_available_actions_for_prompt(available_actions)}]\n\n"
         "Return your corrected reasoning in <think> </think> tags and your corrected action in "
         "<action> </action> tags."
     )
@@ -696,12 +709,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--start-idx", type=int, default=0)
     parser.add_argument("--split", choices=["test", "eval", "train"], default="test")
     parser.add_argument("--history-length", type=int, default=2)
-    parser.add_argument("--max-prompt-length", type=int, default=6000)
-    parser.add_argument("--max-response-length", type=int, default=1024)
+    parser.add_argument("--max-prompt-length", type=int, default=DEFAULT_MAX_PROMPT_LENGTH)
+    parser.add_argument("--max-response-length", type=int, default=DEFAULT_MAX_RESPONSE_LENGTH)
     parser.add_argument("--max-episode-steps", type=int, default=15)
-    parser.add_argument("--max-reprompts", type=int, default=2)
-    parser.add_argument("--temperature", type=float, default=0.0)
-    parser.add_argument("--top-p", type=float, default=0.95)
+    parser.add_argument("--max-reprompts", type=int, default=DEFAULT_MAX_REPROMPTS)
+    parser.add_argument("--temperature", type=float, default=DEFAULT_TEMPERATURE)
+    parser.add_argument("--top-p", type=float, default=DEFAULT_TOP_P)
     parser.add_argument("--inference-backend", choices=["vllm", "transformers"], default="vllm")
     parser.add_argument("--tensor-parallel-size", type=int, default=DEFAULT_TENSOR_PARALLEL_SIZE)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9)
@@ -709,10 +722,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-model-len", type=int, default=8192)
     parser.add_argument("--device-map", default="auto")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--state-format", default="text_rich")
-    parser.add_argument("--human-goals", type=int, default=1)
+    parser.add_argument("--state-format", default=DEFAULT_STATE_FORMAT)
+    parser.add_argument("--human-goals", type=int, default=DEFAULT_HUMAN_GOALS)
     parser.add_argument("--num-products", type=int, default=None)
-    parser.add_argument("--click-item-name", type=int, default=1)
+    parser.add_argument("--click-item-name", type=int, default=DEFAULT_CLICK_ITEM_NAME)
     parser.add_argument("--ban-buy", type=int, default=0)
     parser.add_argument("--trust-remote-code", action="store_true")
     parser.add_argument("--append", action="store_true", help="Append to output JSONL instead of overwriting it.")
