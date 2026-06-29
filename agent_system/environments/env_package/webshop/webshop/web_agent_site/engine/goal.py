@@ -3,15 +3,41 @@ Functions for specifying goals and reward calculations.
 """
 import itertools
 import random
+import re
 import spacy
 from collections import defaultdict
 from rich import print
 from thefuzz import fuzz
 from web_agent_site.engine.normalize import normalize_color
 
-nlp = spacy.load("en_core_web_sm")
+
+def _load_nlp():
+    try:
+        return spacy.load("en_core_web_sm")
+    except Exception:
+        print("[yellow]Falling back to spaCy blank English tokenizer because en_core_web_sm is unavailable.[/yellow]")
+        return spacy.blank("en")
+
+
+nlp = _load_nlp()
 
 PRICE_RANGE = [10.0 * i for i in range(1, 100)]
+
+
+def _extract_title_tokens(text):
+    doc = nlp(text)
+    noun_like_tokens = [
+        token.text.lower()
+        for token in doc
+        if token.pos_ in ("NOUN", "PROPN", "PNOUN")
+    ]
+    if noun_like_tokens:
+        return noun_like_tokens
+    return [
+        token.lower()
+        for token in re.findall(r"[A-Za-z0-9]+", text)
+        if len(token) > 1
+    ]
 
 def get_goals(all_products, product_prices, human_goals=True):
     if human_goals:
@@ -140,11 +166,8 @@ def get_type_reward(purchased_product, goal):
     purchased_type = purchased_product['name']
     desired_type = goal['name']
 
-    purchased_type_parse = nlp(purchased_type)
-    desired_type_parse = nlp(desired_type)
-
-    purchased_type_parse = [t.text.lower() for t in purchased_type_parse if t.pos_ in ('PNOUN', 'NOUN', 'PROPN')]
-    desired_type_parse = [t.text.lower() for t in desired_type_parse if t.pos_ in ('PNOUN', 'NOUN', 'PROPN')]
+    purchased_type_parse = _extract_title_tokens(purchased_type)
+    desired_type_parse = _extract_title_tokens(desired_type)
 
     n_intersect_type = len(
         set(purchased_type_parse) & set(desired_type_parse)
