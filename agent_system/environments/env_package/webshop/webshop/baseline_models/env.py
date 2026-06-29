@@ -19,6 +19,8 @@ class WebEnv:
 
     def __init__(self, args, split, server=None, id=None):
         self.env = WebAgentTextEnv(observation_mode=args.state_format, server=server,
+                                   file_path=getattr(args, 'file_path', DEFAULT_FILE_PATH),
+                                   attr_path=getattr(args, 'attr_path', DEFAULT_ATTR_PATH),
                                    filter_goals=None, limit_goals=-1,
                                    num_products=args.num, human_goals=args.human_goals,
                                    get_image=args.get_image,

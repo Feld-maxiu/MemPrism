@@ -1,0 +1,515 @@
+"""Evaluate a ReAct-style Qwen baseline on WebShop.
+
+This script is intentionally independent from the RL trainer. It runs WebShop
+episodes directly, prompts a local Hugging Face Qwen/Qwen-VL model, projects the
+model output to an admissible action when possible, and reports success rate.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Iterable, Sequence
+
+
+DEFAULT_MODEL_PATH = "/home/Administrator/models/Qwen2.5-VL-7B-Instruct"
+DEFAULT_DATA_ROOT = "/home/Administrator/.cache/webshop"
+DEFAULT_OUTPUT_PATH = "results/webshop_react_qwen25vl7b_baseline.jsonl"
+
+PROMPT_TEMPLATE = """You are an expert autonomous agent operating in the WebShop e-commerce environment.
+Your task is to: {task_description}.
+
+## Current Progress
+Prior to this step, you have already taken {step_count} step(s).
+Below are the most recent {history_length} observations and the corresponding actions you took:
+{action_history}
+
+You are now at step {current_step} and your current observation is:
+{current_observation}
+
+Your admissible actions of the current situation are:
+[{available_actions}]
+
+Now it’s your turn to take one action for the current step.
+You should first reason step-by-step about the current situation, then choose the admissible action that best advances the shopping goal.
+
+Your reasoning MUST be enclosed within <think> </think> tags.
+Your action MUST be enclosed within <action> </action> tags.
+
+The action must be exactly one admissible action."""
+
+
+@dataclass
+class EpisodeResult:
+    idx: int
+    goal: str
+    score: float
+    success: bool
+    steps: int
+    invalid_actions: int
+    elapsed_sec: float
+
+
+def build_action_history(history: Sequence[tuple[str, str]], history_length: int = 2) -> str:
+    """Render the most recent observation/action pairs for the prompt."""
+    if not history or history_length <= 0:
+        return "None."
+
+    recent = history[-history_length:]
+    lines: list[str] = []
+    first_step = len(history) - len(recent) + 1
+    for offset, (observation, action) in enumerate(recent):
+        step_no = first_step + offset
+        lines.append(f"Observation {step_no}:\n{observation}")
+        lines.append(f"Action {step_no}:\n{action}")
+    return "\n\n".join(lines)
+
+
+def format_react_prompt(
+    *,
+    task_description: str,
+    step_count: int,
+    action_history: str,
+    current_step: int,
+    current_observation: str,
+    available_actions: Sequence[str],
+    history_length: int = 2,
+) -> str:
+    """Fill the exact ReAct prompt requested for WebShop baseline evaluation."""
+    return PROMPT_TEMPLATE.format(
+        task_description=task_description,
+        step_count=step_count,
+        history_length=history_length,
+        action_history=action_history,
+        current_step=current_step,
+        current_observation=current_observation,
+        available_actions="\n".join(available_actions),
+    )
+
+
+def choose_admissible_action(response: str, available_actions: Sequence[str]) -> tuple[str, bool]:
+    """Extract <action>...</action> and verify it exactly matches an admissible action."""
+    match = re.search(r"<action>\s*(.*?)\s*</action>", response, flags=re.IGNORECASE | re.DOTALL)
+    extracted = match.group(1).strip() if match else "__invalid__"
+    if extracted in available_actions:
+        return extracted, True
+    return extracted, False
+
+
+def token_count(tokenizer, text: str) -> int:
+    return len(tokenizer.encode(text, add_special_tokens=False))
+
+
+def truncate_tokens(tokenizer, text: str, max_tokens: int, keep_tail: bool = False) -> str:
+    ids = tokenizer.encode(text, add_special_tokens=False)
+    if len(ids) <= max_tokens:
+        return text
+    if max_tokens <= 0:
+        return ""
+    kept = ids[-max_tokens:] if keep_tail else ids[:max_tokens]
+    suffix = "\n[truncated]" if not keep_tail else "[truncated]\n"
+    rendered = tokenizer.decode(kept, skip_special_tokens=True)
+    return f"{suffix}{rendered}" if keep_tail else f"{rendered}{suffix}"
+
+
+def fit_prompt_to_budget(
+    tokenizer,
+    *,
+    task_description: str,
+    step_count: int,
+    action_history: str,
+    current_step: int,
+    current_observation: str,
+    available_actions: Sequence[str],
+    history_length: int,
+    max_prompt_length: int,
+) -> str:
+    """Keep the prompt under the requested token budget, preserving valid actions."""
+    prompt = format_react_prompt(
+        task_description=task_description,
+        step_count=step_count,
+        action_history=action_history,
+        current_step=current_step,
+        current_observation=current_observation,
+        available_actions=available_actions,
+        history_length=history_length,
+    )
+    if token_count(tokenizer, prompt) <= max_prompt_length:
+        return prompt
+
+    actions_tokens = token_count(tokenizer, "\n".join(available_actions))
+    fixed_budget = token_count(tokenizer, PROMPT_TEMPLATE) + token_count(tokenizer, task_description) + actions_tokens
+    variable_budget = max(512, max_prompt_length - fixed_budget)
+    history_budget = min(1024, max(128, variable_budget // 4))
+    observation_budget = max(256, variable_budget - history_budget)
+
+    return format_react_prompt(
+        task_description=task_description,
+        step_count=step_count,
+        action_history=truncate_tokens(tokenizer, action_history, history_budget, keep_tail=True),
+        current_step=current_step,
+        current_observation=truncate_tokens(tokenizer, current_observation, observation_budget),
+        available_actions=available_actions,
+        history_length=history_length,
+    )
+
+
+class QwenPolicy:
+    """Small text-only generation wrapper for Qwen and Qwen2.5-VL checkpoints."""
+
+    def __init__(
+        self,
+        model_path: str,
+        max_response_length: int,
+        temperature: float,
+        top_p: float,
+        device_map: str,
+        trust_remote_code: bool,
+    ) -> None:
+        import torch
+        from transformers import AutoConfig, AutoTokenizer
+
+        self.max_response_length = max_response_length
+        self.temperature = temperature
+        self.top_p = top_p
+        self.is_vl = False
+        self.processor = None
+
+        config = AutoConfig.from_pretrained(model_path, trust_remote_code=trust_remote_code)
+        architectures = config.architectures or []
+        self.is_vl = any("VL" in arch or "Vision" in arch for arch in architectures)
+
+        if self.is_vl:
+            from transformers import AutoProcessor
+
+            try:
+                from transformers import Qwen2_5_VLForConditionalGeneration as ModelClass
+            except ImportError:
+                from transformers import AutoModelForVision2Seq as ModelClass
+
+            self.processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=trust_remote_code)
+            self.tokenizer = self.processor.tokenizer
+            self.model = ModelClass.from_pretrained(
+                model_path,
+                torch_dtype="auto",
+                device_map=device_map,
+                trust_remote_code=trust_remote_code,
+            )
+        else:
+            from transformers import AutoModelForCausalLM
+
+            self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=trust_remote_code)
+            self.model = AutoModelForCausalLM.from_pretrained(
+                model_path,
+                torch_dtype="auto",
+                device_map=device_map,
+                trust_remote_code=trust_remote_code,
+            )
+
+        self.model.eval()
+        self.torch = torch
+
+    def _first_device(self):
+        return next(self.model.parameters()).device
+
+    def _chat_text(self, prompt: str) -> str:
+        if self.is_vl:
+            messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
+            return self.processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        messages = [{"role": "user", "content": prompt}]
+        return self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+
+    def generate(self, prompt: str) -> str:
+        text = self._chat_text(prompt)
+        if self.is_vl:
+            inputs = self.processor(text=[text], padding=True, return_tensors="pt")
+            decoder = self.processor.batch_decode
+        else:
+            inputs = self.tokenizer([text], padding=True, return_tensors="pt")
+            decoder = self.tokenizer.batch_decode
+
+        device = self._first_device()
+        inputs = {key: value.to(device) if hasattr(value, "to") else value for key, value in inputs.items()}
+        input_len = inputs["input_ids"].shape[1]
+        do_sample = self.temperature > 0
+        generation_kwargs = {
+            "max_new_tokens": self.max_response_length,
+            "do_sample": do_sample,
+            "pad_token_id": self.tokenizer.eos_token_id,
+        }
+        if do_sample:
+            generation_kwargs.update({"temperature": self.temperature, "top_p": self.top_p})
+
+        with self.torch.inference_mode():
+            generated = self.model.generate(**inputs, **generation_kwargs)
+        new_tokens = generated[:, input_len:]
+        return decoder(new_tokens, skip_special_tokens=True)[0].strip()
+
+
+def resolve_data_file(data_root: str | None, explicit_path: str | None, filename: str) -> str | None:
+    if explicit_path:
+        return explicit_path
+    if not data_root:
+        return None
+    root = Path(data_root)
+    candidates = [root / filename, root / "data" / filename]
+    for candidate in candidates:
+        if candidate.exists():
+            return str(candidate)
+    return str(candidates[0])
+
+
+def configure_webshop_imports(data_root: str | None) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    webshop_root = repo_root / "agent_system" / "environments" / "env_package" / "webshop" / "webshop"
+    baseline_root = webshop_root / "baseline_models"
+    for path in (str(baseline_root), str(webshop_root)):
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    if data_root:
+        os.environ["WEBSHOP_DATA_ROOT"] = data_root
+
+
+def build_webshop_env(args) -> object:
+    configure_webshop_imports(args.data_root)
+    from env import WebEnv
+
+    env_args = SimpleNamespace(
+        state_format=args.state_format,
+        num=args.num_products,
+        human_goals=args.human_goals,
+        get_image=0,
+        num_prev_obs=0,
+        num_prev_actions=0,
+        click_item_name=args.click_item_name,
+        step_limit=args.max_episode_steps,
+        harsh_reward=0,
+        go_to_item=0,
+        go_to_search=0,
+        ban_buy=args.ban_buy,
+        extra_search_path="",
+        file_path=resolve_data_file(args.data_root, args.file_path, "items_shuffle_1000.json"),
+        attr_path=resolve_data_file(args.data_root, args.attr_path, "items_ins_v2_1000.json"),
+    )
+    return WebEnv(env_args, split=args.split, id=f"{args.split}_react_")
+
+
+def normalize_env_server_url(url: str) -> str:
+    return url.rstrip("/")
+
+
+def post_json(url: str, payload: dict, timeout: float = 120.0) -> dict:
+    data = json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"WebShop env server returned HTTP {exc.code}: {body}") from exc
+
+
+class HttpWebshopEnv:
+    """Client for a WebShop env hosted by scripts/webshop_env_rpc_server.py."""
+
+    def __init__(self, server_url: str, timeout: float = 120.0) -> None:
+        self.server_url = normalize_env_server_url(server_url)
+        self.timeout = timeout
+
+    def reset(self, idx: int) -> tuple[str, dict]:
+        response = post_json(f"{self.server_url}/reset", {"idx": idx}, timeout=self.timeout)
+        return response["observation"], response["info"]
+
+    def step(self, action: str) -> tuple[str, float, bool, dict]:
+        response = post_json(f"{self.server_url}/step", {"action": action}, timeout=self.timeout)
+        return response["observation"], response["reward"], response["done"], response["info"]
+
+    def close(self) -> None:
+        try:
+            post_json(f"{self.server_url}/close", {}, timeout=self.timeout)
+        except Exception:
+            pass
+
+
+def seed_everything(seed: int) -> None:
+    random.seed(seed)
+    try:
+        import numpy as np
+
+        np.random.seed(seed)
+    except Exception:
+        pass
+    try:
+        import torch
+
+        torch.manual_seed(seed)
+    except Exception:
+        pass
+
+
+def iter_episode_indices(split: str, start_idx: int, episodes: int) -> Iterable[int]:
+    if split == "test":
+        base = 0
+    elif split == "eval":
+        base = 500
+    else:
+        base = 1500
+    for offset in range(episodes):
+        yield base + start_idx + offset
+
+
+def run_episode(env, policy: QwenPolicy, args, idx: int) -> EpisodeResult:
+    start_time = time.time()
+    observation, info = env.reset(idx)
+    goal = info["goal"]
+    history: list[tuple[str, str]] = []
+    invalid_actions = 0
+    score = 0.0
+    done = False
+
+    for step in range(args.max_episode_steps):
+        available_actions = info["valid"]
+        action_history = build_action_history(history, history_length=args.history_length)
+        prompt = fit_prompt_to_budget(
+            policy.tokenizer,
+            task_description=goal,
+            step_count=step,
+            action_history=action_history,
+            current_step=step + 1,
+            current_observation=observation,
+            available_actions=available_actions,
+            history_length=args.history_length,
+            max_prompt_length=args.max_prompt_length,
+        )
+        response = policy.generate(prompt)
+        action, valid = choose_admissible_action(response, available_actions)
+        if not valid:
+            invalid_actions += 1
+        history.append((observation, action))
+        observation, reward, done, info = env.step(action)
+        score = float(info.get("score", reward))
+        if args.verbose:
+            print(json.dumps({"idx": idx, "step": step + 1, "action": action, "valid": valid, "score": score}))
+        if done:
+            break
+
+    success = bool(score >= 10.0 or (info.get("verbose", {}) or {}).get("r_harsh", False))
+    return EpisodeResult(
+        idx=idx,
+        goal=goal,
+        score=score,
+        success=success,
+        steps=len(history),
+        invalid_actions=invalid_actions,
+        elapsed_sec=time.time() - start_time,
+    )
+
+
+def write_jsonl(path: str, rows: Sequence[dict]) -> None:
+    output = Path(path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("a", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def summarize(results: Sequence[EpisodeResult]) -> dict:
+    n = len(results)
+    if n == 0:
+        return {"episodes": 0, "success_rate": 0.0, "avg_score": 0.0}
+    return {
+        "episodes": n,
+        "success_rate": sum(result.success for result in results) / n,
+        "avg_score": sum(result.score for result in results) / n,
+        "avg_steps": sum(result.steps for result in results) / n,
+        "invalid_action_rate": sum(result.invalid_actions for result in results)
+        / max(1, sum(result.steps for result in results)),
+    }
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Evaluate ReAct + Qwen on WebShop success rate.")
+    parser.add_argument("--model-path", default=DEFAULT_MODEL_PATH)
+    parser.add_argument("--data-root", default=DEFAULT_DATA_ROOT)
+    parser.add_argument("--env-server-url", default=None)
+    parser.add_argument("--env-server-timeout", type=float, default=120.0)
+    parser.add_argument("--file-path", default=None)
+    parser.add_argument("--attr-path", default=None)
+    parser.add_argument("--output-path", default=DEFAULT_OUTPUT_PATH)
+    parser.add_argument("--episodes", type=int, default=500)
+    parser.add_argument("--start-idx", type=int, default=0)
+    parser.add_argument("--split", choices=["test", "eval", "train"], default="test")
+    parser.add_argument("--history-length", type=int, default=2)
+    parser.add_argument("--max-prompt-length", type=int, default=6000)
+    parser.add_argument("--max-response-length", type=int, default=1024)
+    parser.add_argument("--max-episode-steps", type=int, default=15)
+    parser.add_argument("--temperature", type=float, default=0.0)
+    parser.add_argument("--top-p", type=float, default=0.95)
+    parser.add_argument("--device-map", default="auto")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--state-format", default="text_rich")
+    parser.add_argument("--human-goals", type=int, default=1)
+    parser.add_argument("--num-products", type=int, default=None)
+    parser.add_argument("--click-item-name", type=int, default=1)
+    parser.add_argument("--ban-buy", type=int, default=0)
+    parser.add_argument("--trust-remote-code", action="store_true")
+    parser.add_argument("--append", action="store_true", help="Append to output JSONL instead of overwriting it.")
+    parser.add_argument("--verbose", action="store_true")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    seed_everything(args.seed)
+    env = (
+        HttpWebshopEnv(args.env_server_url, timeout=args.env_server_timeout)
+        if args.env_server_url
+        else build_webshop_env(args)
+    )
+    policy = QwenPolicy(
+        args.model_path,
+        max_response_length=args.max_response_length,
+        temperature=args.temperature,
+        top_p=args.top_p,
+        device_map=args.device_map,
+        trust_remote_code=args.trust_remote_code,
+    )
+
+    if not args.append:
+        output = Path(args.output_path)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text("", encoding="utf-8")
+
+    results: list[EpisodeResult] = []
+    for idx in iter_episode_indices(args.split, args.start_idx, args.episodes):
+        result = run_episode(env, policy, args, idx)
+        results.append(result)
+        write_jsonl(args.output_path, [asdict(result)])
+        summary = summarize(results)
+        print(
+            f"idx={idx} score={result.score:.2f} success={int(result.success)} "
+            f"running_success_rate={summary['success_rate']:.4f}"
+        )
+
+    summary = summarize(results)
+    write_jsonl(args.output_path, [{"summary": summary}])
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
