@@ -72,8 +72,10 @@ class SimpleMemory(BaseMemory):
                 step_num = start_idx + j + 1
                 act = rec[action_key]
                 obs = rec[obs_key]
+                obs_text = obs.replace("\n", " ")
+                act_text = act.replace("\n", " ")
                 lines.append(
-                    f"[Observation]: {obs.replace('\n', ' ')} [Action]: {act.replace('\n', ' ')}"
+                    f"[Observation]: {obs_text} [Action]: {act_text}"
                 )
 
             memory_contexts.append("\n".join(lines))
@@ -156,8 +158,10 @@ class SearchMemory(BaseMemory):
                 step_num = start_idx + j + 1
                 act = rec[action_key]
                 obs = rec[obs_key]
+                obs_text = obs.replace("\n", " ")
+                act_text = act.replace("\n", " ")
                 lines.append(
-                    f"{act.replace('\n', ' ')} {obs.replace('\n', ' ')}\n"
+                    f"{act_text} {obs_text}\n"
                 )
 
             memory_contexts.append("\n".join(lines))

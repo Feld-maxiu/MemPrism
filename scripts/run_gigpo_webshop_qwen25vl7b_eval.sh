@@ -14,7 +14,9 @@ TRAIN_DATA_SIZE="${TRAIN_DATA_SIZE:-16}"
 VAL_DATA_SIZE="${VAL_DATA_SIZE:-500}"
 GROUP_SIZE="${GROUP_SIZE:-8}"
 HISTORY_LENGTH="${HISTORY_LENGTH:-2}"
-MAX_STEPS="${MAX_STEPS:-30}"
+MAX_STEPS="${MAX_STEPS:-15}"
+MAX_PROMPT_LENGTH="${MAX_PROMPT_LENGTH:-6000}"
+MAX_RESPONSE_LENGTH="${MAX_RESPONSE_LENGTH:-1024}"
 NUM_CPUS_PER_ENV_WORKER="${NUM_CPUS_PER_ENV_WORKER:-0.1}"
 TEXT_DATA_DIR="${TEXT_DATA_DIR:-${HOME}/data/verl-agent/text}"
 TRAIN_FILE="${TRAIN_FILE:-${TEXT_DATA_DIR}/train.parquet}"
@@ -28,6 +30,20 @@ export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1,2,3}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WEBSHOP_PACKAGE_DIR="${REPO_ROOT}/agent_system/environments/env_package/webshop/webshop"
+WEBSHOP_CLEAN_SITE_PACKAGES="${WEBSHOP_CLEAN_SITE_PACKAGES:-/home/Administrator/miniconda3/envs/webshop_clean/lib/python3.8/site-packages}"
+
+if [[ "${PYTHONPATH:-}" == *"${WEBSHOP_CLEAN_SITE_PACKAGES}"* ]]; then
+    echo "Removing webshop_clean site-packages from PYTHONPATH for this run."
+    CLEANED_PYTHONPATH=":${PYTHONPATH}:"
+    CLEANED_PYTHONPATH="${CLEANED_PYTHONPATH//:${WEBSHOP_CLEAN_SITE_PACKAGES}:/:}"
+    CLEANED_PYTHONPATH="${CLEANED_PYTHONPATH#:}"
+    CLEANED_PYTHONPATH="${CLEANED_PYTHONPATH%:}"
+    if [ -n "${CLEANED_PYTHONPATH}" ]; then
+        export PYTHONPATH="${CLEANED_PYTHONPATH}"
+    else
+        unset PYTHONPATH
+    fi
+fi
 
 if [ -d "${WEBSHOP_DATA_ROOT}/data" ] && [ ! -e "${WEBSHOP_PACKAGE_DIR}/data" ]; then
     ln -s "${WEBSHOP_DATA_ROOT}/data" "${WEBSHOP_PACKAGE_DIR}/data"
@@ -96,8 +112,8 @@ python3 -m verl.trainer.main_ppo \
     data.val_files="${VAL_FILE}" \
     data.train_batch_size="${TRAIN_DATA_SIZE}" \
     data.val_batch_size="${VAL_DATA_SIZE}" \
-    data.max_prompt_length=4096 \
-    data.max_response_length=512 \
+    data.max_prompt_length="${MAX_PROMPT_LENGTH}" \
+    data.max_response_length="${MAX_RESPONSE_LENGTH}" \
     data.filter_overlong_prompts=True \
     data.truncation='left' \
     data.return_raw_chat=True \
