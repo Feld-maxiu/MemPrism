@@ -1,6 +1,7 @@
 from scripts.evaluate_react_webshop_qwen import (
     build_action_history,
     choose_admissible_action,
+    format_paper_webshop_actions,
     format_react_prompt,
     normalize_env_server_url,
     select_action_with_reprompt,
@@ -42,6 +43,32 @@ def test_choose_admissible_action_marks_invalid_action():
 
     assert action == "search[blue mug]"
     assert valid is False
+
+
+def test_choose_admissible_action_accepts_free_form_search_placeholder():
+    available_actions = ["search[<your query>]"]
+    response = "<think>Use core words.</think><action>search[red mug under 20]</action>"
+
+    action, valid = choose_admissible_action(response, available_actions)
+
+    assert action == "search[red mug under 20]"
+    assert valid is True
+
+
+def test_format_paper_webshop_actions_uses_free_search_and_raw_clickables():
+    actions = format_paper_webshop_actions(
+        {
+            "has_search_bar": True,
+            "clickables": ["B00123", "Buy Now", "large"],
+        }
+    )
+
+    assert actions == [
+        "search[<your query>]",
+        "click[B00123]",
+        "click[Buy Now]",
+        "click[large]",
+    ]
 
 
 def test_format_react_prompt_matches_requested_template_fields():

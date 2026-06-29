@@ -15,7 +15,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from evaluate_react_webshop_qwen import DEFAULT_DATA_ROOT, configure_webshop_imports, resolve_data_file
+from evaluate_react_webshop_qwen import (
+    DEFAULT_DATA_ROOT,
+    PaperWebshopActionWrapper,
+    configure_webshop_imports,
+    resolve_data_file,
+)
 
 
 def json_default(value: Any) -> Any:
@@ -51,7 +56,7 @@ def build_env(args):
         file_path=resolve_data_file(args.data_root, args.file_path, "items_shuffle_1000.json"),
         attr_path=resolve_data_file(args.data_root, args.attr_path, "items_ins_v2_1000.json"),
     )
-    return WebEnv(env_args, split=args.split, id=f"{args.split}_react_rpc_")
+    return PaperWebshopActionWrapper(WebEnv(env_args, split=args.split, id=f"{args.split}_react_rpc_"))
 
 
 class WebShopRpcHandler(BaseHTTPRequestHandler):
@@ -119,7 +124,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--state-format", default="text_rich")
     parser.add_argument("--human-goals", type=int, default=1)
     parser.add_argument("--num-products", type=int, default=None)
-    parser.add_argument("--click-item-name", type=int, default=1)
+    parser.add_argument("--click-item-name", type=int, default=0)
     parser.add_argument("--ban-buy", type=int, default=0)
     return parser.parse_args()
 

@@ -47,7 +47,8 @@ You should first reason step-by-step about the current situation, then choose th
 Your reasoning MUST be enclosed within <think> </think> tags.
 Your action MUST be enclosed within <action> </action> tags.
 
-The action must be exactly one admissible action."""
+If the admissible action list contains search[<your query>], replace <your query> with a concrete search query.
+For click actions, your action must exactly copy one listed click action."""
 
 
 @dataclass
@@ -105,7 +106,25 @@ def choose_admissible_action(response: str, available_actions: Sequence[str]) ->
     extracted = match.group(1).strip() if match else "__invalid__"
     if extracted in available_actions:
         return extracted, True
+    if "search[<your query>]" in available_actions:
+        search_match = re.fullmatch(r"search\[(.+)\]", extracted, flags=re.IGNORECASE | re.DOTALL)
+        if search_match and search_match.group(1).strip() and search_match.group(1).strip() != "<your query>":
+            return extracted, True
     return extracted, False
+
+
+def format_paper_webshop_actions(available_info: dict) -> list[str]:
+    """Format WebShop actions like the training/appendix execution protocol."""
+    unknown_keys = set(available_info) - {"has_search_bar", "clickables"}
+    if unknown_keys:
+        raise ValueError(f"Unknown WebShop available action keys: {sorted(unknown_keys)}")
+
+    actions: list[str] = []
+    if available_info.get("has_search_bar"):
+        actions.append("search[<your query>]")
+    for clickable in available_info.get("clickables", []):
+        actions.append(f"click[{clickable}]")
+    return actions
 
 
 def build_reprompt_prompt(
@@ -121,7 +140,8 @@ def build_reprompt_prompt(
         f"Previous response:\n{response}\n\n"
         f"Extracted invalid action:\n{invalid_action}\n\n"
         "Choose exactly one action from this admissible action list, with no changes in spelling, "
-        "case, spaces, or brackets:\n"
+        "case, spaces, or brackets for click actions. If the list contains search[<your query>], "
+        "replace <your query> with a concrete search query:\n"
         f"[{chr(10).join(available_actions)}]\n\n"
         "Return your corrected reasoning in <think> </think> tags and your corrected action in "
         "<action> </action> tags."
@@ -408,7 +428,32 @@ def build_webshop_env(args) -> object:
         file_path=resolve_data_file(args.data_root, args.file_path, "items_shuffle_1000.json"),
         attr_path=resolve_data_file(args.data_root, args.attr_path, "items_ins_v2_1000.json"),
     )
-    return WebEnv(env_args, split=args.split, id=f"{args.split}_react_")
+    return PaperWebshopActionWrapper(WebEnv(env_args, split=args.split, id=f"{args.split}_react_"))
+
+
+class PaperWebshopActionWrapper:
+    """Expose WebShop actions in the same shape as the training environment manager."""
+
+    def __init__(self, env) -> None:
+        self.env = env
+
+    def reset(self, idx: int) -> tuple[str, dict]:
+        observation, info = self.env.reset(idx)
+        return observation, self._with_paper_actions(info)
+
+    def step(self, action: str) -> tuple[str, float, bool, dict]:
+        observation, reward, done, info = self.env.step(action)
+        return observation, reward, done, self._with_paper_actions(info)
+
+    def close(self) -> None:
+        self.env.close()
+
+    def _with_paper_actions(self, info: dict) -> dict:
+        info = dict(info or {})
+        available_info = self.env.env.get_available_actions()
+        info["valid"] = format_paper_webshop_actions(available_info)
+        info["available_actions"] = available_info
+        return info
 
 
 def normalize_env_server_url(url: str) -> str:
