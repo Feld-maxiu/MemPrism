@@ -41,6 +41,28 @@ def test_choose_admissible_action_uses_gigpo_projection_without_admissible_match
     assert valid is True
 
 
+def test_choose_admissible_action_strips_outer_quotes_by_default():
+    response = "<think>Copy the listed action.</think><action>'click[search]'</action>"
+
+    action, valid = choose_admissible_action(response, ["click[search]"])
+
+    assert action == "click[search]"
+    assert valid is True
+
+
+def test_choose_admissible_action_can_preserve_outer_quotes_when_disabled():
+    response = '<think>Copy the listed action.</think><action>"click[search]"</action>'
+
+    action, valid = choose_admissible_action(
+        response,
+        ["click[search]"],
+        normalize_action_quotes=False,
+    )
+
+    assert action == '"click[search]"'
+    assert valid is True
+
+
 def test_choose_admissible_action_requires_think_tags_like_gigpo_projection():
     available_actions = ["search[red mug]", "click[buy now]"]
     response = "<action>search[red mug]</action>"
@@ -242,6 +264,15 @@ def test_parse_args_defaults_match_gigpo_webshop_except_model(monkeypatch):
     assert args.state_format == "text"
     assert args.human_goals == 0
     assert args.click_item_name == 0
+    assert args.normalize_action_quotes is True
+
+
+def test_parse_args_can_disable_action_quote_normalization(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["evaluate_react_webshop_qwen.py", "--no-normalize-action-quotes"])
+
+    args = parse_args()
+
+    assert args.normalize_action_quotes is False
 
 
 def test_rpc_server_defaults_match_gigpo_webshop_env(monkeypatch):
@@ -290,6 +321,23 @@ def test_select_action_with_reprompt_uses_second_valid_response():
     assert reprompts == 1
     assert len(policy.prompts) == 2
     assert "not an admissible action" in policy.prompts[1]
+
+
+def test_select_action_with_reprompt_normalizes_action_quotes_by_default():
+    class FakePolicy:
+        def generate(self, prompt):
+            return "<think>Copy the listed action.</think><action>'click[search]'</action>"
+
+    action, valid, _, reprompts = select_action_with_reprompt(
+        FakePolicy(),
+        prompt="base prompt",
+        available_actions=["click[search]"],
+        max_reprompts=0,
+    )
+
+    assert action == "click[search]"
+    assert valid is True
+    assert reprompts == 0
 
 
 def test_build_trajectory_step_record_contains_debug_context():

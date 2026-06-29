@@ -144,7 +144,19 @@ def format_available_actions_for_prompt(available_actions: Sequence[str]) -> str
     return "\n".join(f"'{action}'," for action in available_actions)
 
 
-def choose_admissible_action(response: str, available_actions: Sequence[str]) -> tuple[str, bool]:
+def strip_outer_action_quotes(action: str) -> str:
+    action = action.strip()
+    if len(action) >= 2 and action[0] == action[-1] and action[0] in {"'", '"'}:
+        return action[1:-1].strip()
+    return action
+
+
+def choose_admissible_action(
+    response: str,
+    available_actions: Sequence[str],
+    *,
+    normalize_action_quotes: bool = True,
+) -> tuple[str, bool]:
     """Project model text with GiGPO's WebShop projection function."""
     del available_actions
     original = response
@@ -156,6 +168,8 @@ def choose_admissible_action(response: str, available_actions: Sequence[str]) ->
     valid = start_idx != -1 and end_idx != -1
     if valid:
         action = lowered[start_idx + len(start_tag) : end_idx].strip().lower()
+        if normalize_action_quotes:
+            action = strip_outer_action_quotes(action)
     else:
         action = lowered[-20:]
 
@@ -225,15 +239,24 @@ def select_action_with_reprompt(
     prompt: str,
     available_actions: Sequence[str],
     max_reprompts: int,
+    normalize_action_quotes: bool = True,
 ) -> tuple[str, bool, str, int]:
     response = policy.generate(prompt)
-    action, valid = choose_admissible_action(response, available_actions)
+    action, valid = choose_admissible_action(
+        response,
+        available_actions,
+        normalize_action_quotes=normalize_action_quotes,
+    )
     reprompts = 0
     while not valid and reprompts < max_reprompts:
         reprompts += 1
         reprompt = build_reprompt_prompt(prompt, response, action, available_actions)
         response = policy.generate(reprompt)
-        action, valid = choose_admissible_action(response, available_actions)
+        action, valid = choose_admissible_action(
+            response,
+            available_actions,
+            normalize_action_quotes=normalize_action_quotes,
+        )
     return action, valid, response, reprompts
 
 
@@ -680,6 +703,7 @@ def run_episode(env, policy: QwenPolicy, args, idx: int) -> EpisodeResult:
             prompt,
             available_actions,
             max_reprompts=args.max_reprompts,
+            normalize_action_quotes=args.normalize_action_quotes,
         )
         reprompts += step_reprompts
         if not valid:
@@ -801,6 +825,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--num-products", type=int, default=None)
     parser.add_argument("--click-item-name", type=int, default=DEFAULT_CLICK_ITEM_NAME)
     parser.add_argument("--ban-buy", type=int, default=0)
+    quote_group = parser.add_mutually_exclusive_group()
+    quote_group.add_argument(
+        "--normalize-action-quotes",
+        dest="normalize_action_quotes",
+        action="store_true",
+        help="Strip one matching outer quote pair from extracted actions before env.step.",
+    )
+    quote_group.add_argument(
+        "--no-normalize-action-quotes",
+        dest="normalize_action_quotes",
+        action="store_false",
+        help="Keep extracted actions exactly as GiGPO projection emits them.",
+    )
+    parser.set_defaults(normalize_action_quotes=True)
     parser.add_argument("--trust-remote-code", action="store_true")
     parser.add_argument("--append", action="store_true", help="Append to output JSONL instead of overwriting it.")
     parser.add_argument("--verbose", action="store_true")
