@@ -2,6 +2,7 @@
 # Upstream-style WebShop evaluation launcher based on:
 # langfengQ/verl-agent recipe/hgpo/run_qwen2.5_7b_webshop_eval.sh
 
+set -euo pipefail
 set -x
 
 ENGINE="${ENGINE:-vllm}"
@@ -48,12 +49,46 @@ if [ -f "${TRAIN_FILE}" ] && [ -f "${VAL_FILE}" ]; then
     echo "  train: ${TRAIN_FILE}"
     echo "  val:   ${VAL_FILE}"
 else
-    python3 -m examples.data_preprocess.prepare \
-        --mode 'text' \
-        --local_dir "${TEXT_DATA_DIR%/text}" \
-        --train_data_size "${TRAIN_DATA_SIZE}" \
-        --val_data_size "${VAL_DATA_SIZE}"
+    python3 - "${TRAIN_FILE}" "${VAL_FILE}" "${TRAIN_DATA_SIZE}" "${VAL_DATA_SIZE}" <<'PY'
+import os
+import sys
+
+from datasets import Dataset
+
+
+train_file, val_file, train_size, val_size = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+
+
+def make_rows(split, size):
+    return [
+        {
+            "data_source": "text",
+            "prompt": [{"role": "user", "content": ""}],
+            "ability": "agent",
+            "extra_info": {"split": split, "index": idx},
+        }
+        for idx in range(size)
+    ]
+
+
+os.makedirs(os.path.dirname(train_file), exist_ok=True)
+os.makedirs(os.path.dirname(val_file), exist_ok=True)
+Dataset.from_list(make_rows("train", train_size)).to_parquet(train_file)
+Dataset.from_list(make_rows("test", val_size)).to_parquet(val_file)
+print(f"Wrote offline WebShop dummy parquet files:\n  train: {train_file}\n  val:   {val_file}")
+PY
 fi
+
+python3 - <<'PY'
+try:
+    import gym  # noqa: F401
+except ModuleNotFoundError as exc:
+    raise SystemExit(
+        "Missing dependency: gym. Install it in the MemCompiler environment with:\n"
+        "  pip install gym==0.24.0\n"
+        "Then rerun this script."
+    ) from exc
+PY
 
 python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=hgpo \
