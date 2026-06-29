@@ -1,11 +1,16 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 from scripts.evaluate_react_webshop_qwen import (
     build_action_history,
+    build_webshop_env,
     build_trajectory_step_record,
     choose_admissible_action,
+    extract_gigpo_task_from_observation,
     format_paper_webshop_actions,
+    format_gigpo_observation,
     format_react_prompt,
+    GigpoNativeWebshopWrapper,
     normalize_env_server_url,
     parse_args,
     select_action_with_reprompt,
@@ -91,6 +96,90 @@ def test_format_react_prompt_matches_requested_template_fields():
     assert "click[item]" in prompt
     assert "<think> </think>" in prompt
     assert "<action> </action>" in prompt
+
+
+def test_gigpo_task_extraction_and_observation_formatting_remove_instruction():
+    observation = "WebShop [SEP] Instruction: [SEP] buy a red mug [SEP] Search"
+
+    task = extract_gigpo_task_from_observation(observation)
+    formatted = format_gigpo_observation(observation, task)
+
+    assert task == "buy a red mug"
+    assert formatted == "'Search'"
+    assert "Instruction:" not in formatted
+    assert "buy a red mug" not in formatted
+
+
+def test_gigpo_native_wrapper_formats_observations_and_scores():
+    class FakeEnv:
+        def __init__(self):
+            self.reset_idx = None
+            self.actions = []
+
+        def reset(self, session):
+            self.reset_idx = session
+            return "WebShop [SEP] Instruction: [SEP] buy a red mug [SEP] Search", {}
+
+        def step(self, action):
+            self.actions.append(action)
+            return (
+                "WebShop [SEP] Instruction: [SEP] buy a red mug [SEP] Results [SEP] Item",
+                0.5,
+                True,
+                {},
+            )
+
+        def get_available_actions(self):
+            return {"has_search_bar": False, "clickables": ["Buy Now"]}
+
+        def close(self):
+            pass
+
+    raw_env = FakeEnv()
+    env = GigpoNativeWebshopWrapper(raw_env)
+
+    observation, info = env.reset(7)
+    next_observation, reward, done, next_info = env.step("click[Buy Now]")
+
+    assert raw_env.reset_idx == 7
+    assert observation == "'Search'"
+    assert info["goal"] == "buy a red mug"
+    assert info["valid"] == ["click[Buy Now]"]
+    assert next_observation == "'Results' [SEP] 'Item'"
+    assert reward == 0.0
+    assert done is True
+    assert next_info["score"] == 5.0
+    assert next_info["task_score"] == 0.5
+    assert next_info["won"] is False
+
+
+def test_build_webshop_env_constructs_native_web_agent_text_env(monkeypatch):
+    captured = {}
+
+    class FakeWebAgentTextEnv:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    fake_envs_module = SimpleNamespace(WebAgentTextEnv=FakeWebAgentTextEnv)
+    monkeypatch.setitem(__import__("sys").modules, "web_agent_site.envs", fake_envs_module)
+
+    args = SimpleNamespace(
+        data_root=None,
+        file_path=None,
+        attr_path=None,
+        state_format="text",
+        num_products=None,
+        human_goals=0,
+        seed=11,
+    )
+
+    env = build_webshop_env(args)
+
+    assert isinstance(env, GigpoNativeWebshopWrapper)
+    assert captured["observation_mode"] == "text"
+    assert captured["num_products"] is None
+    assert captured["human_goals"] == 0
+    assert captured["seed"] == 11
 
 
 def test_format_react_prompt_quotes_actions_like_gigpo_env_manager():

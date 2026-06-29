@@ -12,7 +12,6 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 from evaluate_react_webshop_qwen import (
@@ -20,9 +19,7 @@ from evaluate_react_webshop_qwen import (
     DEFAULT_DATA_ROOT,
     DEFAULT_HUMAN_GOALS,
     DEFAULT_STATE_FORMAT,
-    PaperWebshopActionWrapper,
-    configure_webshop_imports,
-    resolve_data_file,
+    build_webshop_env,
 )
 
 
@@ -39,27 +36,7 @@ def to_jsonable(value: Any) -> Any:
 
 
 def build_env(args):
-    configure_webshop_imports(args.data_root)
-    from env import WebEnv
-
-    env_args = SimpleNamespace(
-        state_format=args.state_format,
-        num=args.num_products,
-        human_goals=args.human_goals,
-        get_image=0,
-        num_prev_obs=0,
-        num_prev_actions=0,
-        click_item_name=args.click_item_name,
-        step_limit=args.max_episode_steps,
-        harsh_reward=0,
-        go_to_item=0,
-        go_to_search=0,
-        ban_buy=args.ban_buy,
-        extra_search_path="",
-        file_path=resolve_data_file(args.data_root, args.file_path, "items_shuffle_1000.json"),
-        attr_path=resolve_data_file(args.data_root, args.attr_path, "items_ins_v2_1000.json"),
-    )
-    return PaperWebshopActionWrapper(WebEnv(env_args, split=args.split, id=f"{args.split}_react_rpc_"))
+    return build_webshop_env(args)
 
 
 class WebShopRpcHandler(BaseHTTPRequestHandler):
@@ -129,6 +106,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--num-products", type=int, default=None)
     parser.add_argument("--click-item-name", type=int, default=DEFAULT_CLICK_ITEM_NAME)
     parser.add_argument("--ban-buy", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=0)
     return parser.parse_args()
 
 

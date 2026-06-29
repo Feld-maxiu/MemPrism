@@ -18,7 +18,6 @@ import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Iterable, Sequence
 
 
@@ -138,6 +137,24 @@ def format_paper_webshop_actions(available_info: dict) -> list[str]:
     for clickable in available_info.get("clickables", []):
         actions.append(f"click[{clickable}]")
     return actions
+
+
+def extract_gigpo_task_from_observation(observation: str) -> str:
+    """Extract the WebShop instruction the same way GiGPO's env manager does."""
+    parts = observation.split(" [SEP] ")
+    if len(parts) >= 3 and parts[1] == "Instruction:":
+        return parts[2]
+    raise ValueError(f"Cannot extract WebShop task from observation: {observation[:200]}")
+
+
+def format_gigpo_observation(observation: str, task_description: str) -> str:
+    """Remove repeated instruction text from WebShop observations like GiGPO."""
+    parts = observation.split(" [SEP] ")
+    try:
+        task_index = parts.index(task_description)
+    except ValueError:
+        return observation
+    return " [SEP] ".join(f"'{part}'" for part in parts[task_index + 1 :])
 
 
 def build_reprompt_prompt(
@@ -461,50 +478,64 @@ def configure_webshop_imports(data_root: str | None) -> None:
 
 def build_webshop_env(args) -> object:
     configure_webshop_imports(args.data_root)
-    from env import WebEnv
+    from web_agent_site.envs import WebAgentTextEnv
 
-    env_args = SimpleNamespace(
-        state_format=args.state_format,
-        num=args.num_products,
-        human_goals=args.human_goals,
+    env = WebAgentTextEnv(
+        observation_mode=args.state_format,
         get_image=0,
         num_prev_obs=0,
         num_prev_actions=0,
-        click_item_name=args.click_item_name,
-        step_limit=args.max_episode_steps,
-        harsh_reward=0,
-        go_to_item=0,
-        go_to_search=0,
-        ban_buy=args.ban_buy,
-        extra_search_path="",
+        filter_goals=None,
+        limit_goals=-1,
+        num_products=args.num_products,
+        human_goals=args.human_goals,
+        session_prefix=f"{getattr(args, 'split', 'test')}_react_",
+        seed=getattr(args, "seed", 0),
         file_path=resolve_data_file(args.data_root, args.file_path, "items_shuffle_1000.json"),
         attr_path=resolve_data_file(args.data_root, args.attr_path, "items_ins_v2_1000.json"),
     )
-    return PaperWebshopActionWrapper(WebEnv(env_args, split=args.split, id=f"{args.split}_react_"))
+    return GigpoNativeWebshopWrapper(env)
 
 
-class PaperWebshopActionWrapper:
-    """Expose WebShop actions in the same shape as the training environment manager."""
+class GigpoNativeWebshopWrapper:
+    """Expose native WebAgentTextEnv with GiGPO-style observations and info."""
 
     def __init__(self, env) -> None:
         self.env = env
+        self.goal = ""
 
     def reset(self, idx: int) -> tuple[str, dict]:
-        observation, info = self.env.reset(idx)
-        return observation, self._with_paper_actions(info)
+        observation, info = self.env.reset(session=idx)
+        self.goal = extract_gigpo_task_from_observation(observation)
+        formatted_observation = format_gigpo_observation(observation, self.goal)
+        return formatted_observation, self._with_gigpo_info(info, raw_reward=0.0, done=False)
 
     def step(self, action: str) -> tuple[str, float, bool, dict]:
         observation, reward, done, info = self.env.step(action)
-        return observation, reward, done, self._with_paper_actions(info)
+        raw_reward = float(reward)
+        if not self.goal:
+            self.goal = extract_gigpo_task_from_observation(observation)
+        formatted_observation = format_gigpo_observation(observation, self.goal)
+        wrapped_info = self._with_gigpo_info(info, raw_reward=raw_reward, done=done)
+        env_reward = 10.0 if wrapped_info["won"] else 0.0
+        return formatted_observation, env_reward, done, wrapped_info
 
     def close(self) -> None:
-        self.env.close()
+        if hasattr(self.env, "close"):
+            self.env.close()
 
-    def _with_paper_actions(self, info: dict) -> dict:
+    def _with_gigpo_info(self, info: dict, *, raw_reward: float, done: bool) -> dict:
         info = dict(info or {})
-        available_info = self.env.env.get_available_actions()
+        available_info = self.env.get_available_actions()
         info["valid"] = format_paper_webshop_actions(available_info)
         info["available_actions"] = available_info
+        info["goal"] = self.goal
+        info["task_score"] = raw_reward
+        info["score"] = raw_reward * 10.0
+        info["won"] = bool(done and raw_reward == 1.0)
+        verbose = dict(info.get("verbose", {}) or {})
+        verbose["r_harsh"] = info["won"]
+        info["verbose"] = verbose
         return info
 
 
