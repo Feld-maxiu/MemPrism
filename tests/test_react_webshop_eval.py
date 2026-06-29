@@ -1,5 +1,6 @@
 from scripts.evaluate_react_webshop_qwen import (
     build_action_history,
+    build_trajectory_step_record,
     choose_admissible_action,
     format_paper_webshop_actions,
     format_react_prompt,
@@ -121,3 +122,31 @@ def test_select_action_with_reprompt_uses_second_valid_response():
     assert reprompts == 1
     assert len(policy.prompts) == 2
     assert "not an admissible action" in policy.prompts[1]
+
+
+def test_build_trajectory_step_record_contains_debug_context():
+    record = build_trajectory_step_record(
+        idx=3,
+        goal="buy a red mug",
+        step=2,
+        observation="results page",
+        available_actions=["click[B001]", "click[Buy Now]"],
+        action_history="Observation 1: home\nAction 1: search[red mug]",
+        prompt="prompt text",
+        response="<think>Pick item.</think><action>click[B001]</action>",
+        action="click[B001]",
+        valid=True,
+        reprompts=0,
+        reward=0.0,
+        score=0.0,
+        done=False,
+        next_observation="product page",
+        next_available_actions=["click[red]", "click[Buy Now]"],
+    )
+
+    assert record["idx"] == 3
+    assert record["step"] == 2
+    assert record["observation"] == "results page"
+    assert record["next_observation"] == "product page"
+    assert record["response"].startswith("<think>")
+    assert record["available_actions"] == ["click[B001]", "click[Buy Now]"]

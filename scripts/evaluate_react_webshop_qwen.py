@@ -165,6 +165,45 @@ def select_action_with_reprompt(
     return action, valid, response, reprompts
 
 
+def build_trajectory_step_record(
+    *,
+    idx: int,
+    goal: str,
+    step: int,
+    observation: str,
+    available_actions: Sequence[str],
+    action_history: str,
+    prompt: str,
+    response: str,
+    action: str,
+    valid: bool,
+    reprompts: int,
+    reward: float,
+    score: float,
+    done: bool,
+    next_observation: str,
+    next_available_actions: Sequence[str],
+) -> dict:
+    return {
+        "idx": idx,
+        "goal": goal,
+        "step": step,
+        "observation": observation,
+        "available_actions": list(available_actions),
+        "action_history": action_history,
+        "prompt": prompt,
+        "response": response,
+        "action": action,
+        "valid": valid,
+        "reprompts": reprompts,
+        "reward": float(reward),
+        "score": float(score),
+        "done": bool(done),
+        "next_observation": next_observation,
+        "next_available_actions": list(next_available_actions),
+    }
+
+
 def token_count(tokenizer, text: str) -> int:
     return len(tokenizer.encode(text, add_special_tokens=False))
 
@@ -558,9 +597,35 @@ def run_episode(env, policy: QwenPolicy, args, idx: int) -> EpisodeResult:
         reprompts += step_reprompts
         if not valid:
             invalid_actions += 1
+        step_observation = observation
+        step_available_actions = list(available_actions)
         history.append((observation, action))
         observation, reward, done, info = env.step(action)
         score = float(info.get("score", reward))
+        if args.trajectory_output:
+            write_jsonl(
+                args.trajectory_output,
+                [
+                    build_trajectory_step_record(
+                        idx=idx,
+                        goal=goal,
+                        step=step + 1,
+                        observation=step_observation,
+                        available_actions=step_available_actions,
+                        action_history=action_history,
+                        prompt=prompt,
+                        response=response,
+                        action=action,
+                        valid=valid,
+                        reprompts=step_reprompts,
+                        reward=float(reward),
+                        score=score,
+                        done=done,
+                        next_observation=observation,
+                        next_available_actions=info.get("valid", []),
+                    )
+                ],
+            )
         if args.verbose:
             print(
                 json.dumps(
@@ -622,6 +687,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--file-path", default=None)
     parser.add_argument("--attr-path", default=None)
     parser.add_argument("--output-path", default=DEFAULT_OUTPUT_PATH)
+    parser.add_argument(
+        "--trajectory-output",
+        default=None,
+        help="Optional JSONL path for per-step trajectory records with prompts and raw model responses.",
+    )
     parser.add_argument("--episodes", type=int, default=500)
     parser.add_argument("--start-idx", type=int, default=0)
     parser.add_argument("--split", choices=["test", "eval", "train"], default="test")
@@ -664,6 +734,10 @@ def main() -> None:
         output = Path(args.output_path)
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text("", encoding="utf-8")
+        if args.trajectory_output:
+            trajectory_output = Path(args.trajectory_output)
+            trajectory_output.parent.mkdir(parents=True, exist_ok=True)
+            trajectory_output.write_text("", encoding="utf-8")
 
     results: list[EpisodeResult] = []
     for idx in iter_episode_indices(args.split, args.start_idx, args.episodes):
