@@ -15,6 +15,9 @@ GROUP_SIZE="${GROUP_SIZE:-8}"
 HISTORY_LENGTH="${HISTORY_LENGTH:-2}"
 MAX_STEPS="${MAX_STEPS:-30}"
 NUM_CPUS_PER_ENV_WORKER="${NUM_CPUS_PER_ENV_WORKER:-0.1}"
+TEXT_DATA_DIR="${TEXT_DATA_DIR:-${HOME}/data/verl-agent/text}"
+TRAIN_FILE="${TRAIN_FILE:-${TEXT_DATA_DIR}/train.parquet}"
+VAL_FILE="${VAL_FILE:-${TEXT_DATA_DIR}/test.parquet}"
 
 PROJECT_NAME="${PROJECT_NAME:-qwen2.5_vl_7b_webshop_eval}"
 EXPERIMENT_NAME="${EXPERIMENT_NAME:-gigpo_native_qwen25vl7b_webshop_test_seed${SEED}}"
@@ -40,15 +43,22 @@ fi
 
 cd "${REPO_ROOT}"
 
-python3 -m examples.data_preprocess.prepare \
-    --mode 'text' \
-    --train_data_size "${TRAIN_DATA_SIZE}" \
-    --val_data_size "${VAL_DATA_SIZE}"
+if [ -f "${TRAIN_FILE}" ] && [ -f "${VAL_FILE}" ]; then
+    echo "Using existing WebShop dummy parquet files:"
+    echo "  train: ${TRAIN_FILE}"
+    echo "  val:   ${VAL_FILE}"
+else
+    python3 -m examples.data_preprocess.prepare \
+        --mode 'text' \
+        --local_dir "${TEXT_DATA_DIR%/text}" \
+        --train_data_size "${TRAIN_DATA_SIZE}" \
+        --val_data_size "${VAL_DATA_SIZE}"
+fi
 
 python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=hgpo \
-    data.train_files="${HOME}/data/verl-agent/text/train.parquet" \
-    data.val_files="${HOME}/data/verl-agent/text/test.parquet" \
+    data.train_files="${TRAIN_FILE}" \
+    data.val_files="${VAL_FILE}" \
     data.train_batch_size="${TRAIN_DATA_SIZE}" \
     data.val_batch_size="${VAL_DATA_SIZE}" \
     data.max_prompt_length=4096 \
