@@ -498,22 +498,32 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
             actions.append(f"click[{txt}]")
 
         return actions
+
+    @staticmethod
+    def _normalize_prompt_text(text: str) -> str:
+        return str(text).replace("\n", " ").strip()
+
+    def _format_history_for_prompt(self, env_idx: int, history_length: int) -> Tuple[str, int]:
+        history_records = self.memory[env_idx][-history_length:] if history_length > 0 else self.memory[env_idx]
+        history_chunks = []
+
+        for idx, record in enumerate(history_records, start=1):
+            obs_text = self._normalize_prompt_text(record.get("text_obs", ""))
+            action_text = self._normalize_prompt_text(record.get("action", ""))
+            history_chunks.append(f"Observation {idx}: {obs_text}. Action {idx}: {action_text}.")
+
+        return " ".join(history_chunks), len(history_records)
             
     def build_text_obs(self, text_obs: List[str], infos: List[List[str]], init: bool = False) -> List[str]:
         """
         This function builds the text observation for the agent.
         """
         postprocess_text_obs = []
-        if not init and self.config.env.history_length > 0:
-            memory_contexts, valid_lens = self.memory.fetch(
-                    self.config.env.history_length,
-                    obs_key="text_obs",
-                    action_key="action")
             
         for i in range(len(text_obs)):
             
             available_actions = self.format_avail_actions(infos[i]['available_actions'])
-            reformatted_available_actions = "\n".join(f"'{s}'," for s in available_actions)
+            reformatted_available_actions = ", ".join(f"'{s}'" for s in available_actions)
 
             if init or self.config.env.history_length <= 0:
                 obs = WEBSHOP_TEMPLATE_NO_HIS.format(
@@ -522,11 +532,13 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
                     available_actions=reformatted_available_actions
                 )
             else:
+                history_limit = int(getattr(self.config.env, "history_length", 0))
+                action_history, valid_history_length = self._format_history_for_prompt(i, history_limit)
                 obs = WEBSHOP_TEMPLATE.format(
                     task_description=self.tasks[i],
                     step_count=len(self.memory[i]),
-                    history_length=valid_lens[i],
-                    action_history=memory_contexts[i],
+                    history_length=valid_history_length,
+                    action_history=action_history,
                     current_step=len(self.memory[i]) + 1,
                     current_observation=text_obs[i],
                     available_actions=reformatted_available_actions

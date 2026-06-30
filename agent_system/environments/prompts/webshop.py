@@ -15,30 +15,40 @@
 
 # --------------------- WebShop --------------------- #
 WEBSHOP_TEMPLATE_NO_HIS = """
-You are an expert autonomous agent operating in the WebShop e‑commerce environment. 
-Your task is to: {task_description}.
-Your current observation is: {current_observation}.
-Your admissible actions of the current situation are: 
-[
-{available_actions}
-].
-
-Now it's your turn to take one action for the current step.
-You should first reason step-by-step about the current situation, then think carefully which admissible action best advances the shopping goal. This reasoning process MUST be enclosed within <think> </think> tags. 
-Once you've finished your reasoning, you should choose an admissible action for current step and present it within <action> </action> tags.
+You are an expert autonomous agent operating in the WebShop e-commerce environment.
+Your task is to: {task_description}. Your current observation is: {current_observation}. Your admissible actions for the current situation are:
+[{available_actions}].
+Now it's your turn to take one action for the current step. You should first reason step-by-step
+about the current situation, then think carefully which admissible action best advances the
+shopping goal. This reasoning process MUST be enclosed within <think> </think> tags.
+Once you've finished your reasoning, you should choose an admissible action for current step
+and present it within <action> </action> tags.
 """
 
 WEBSHOP_TEMPLATE = """
-You are an expert autonomous agent operating in the WebShop e‑commerce environment.
-Your task is to: {task_description}.
-Prior to this step, you have already taken {step_count} step(s). Below are the most recent {history_length} observations and the corresponding actions you took: {action_history}
-You are now at step {current_step} and your current observation is: {current_observation}.
-Your admissible actions of the current situation are: 
-[
-{available_actions}
-].
-
-Now it's your turn to take one action for the current step.
-You should first reason step-by-step about the current situation, then think carefully which admissible action best advances the shopping goal. This reasoning process MUST be enclosed within <think> </think> tags. 
-Once you've finished your reasoning, you should choose an admissible action for current step and present it within <action> </action> tags.
+You are an expert autonomous agent operating in the WebShop e-commerce environment.
+Your task is to: {task_description}. Prior to this step, you have already taken {step_count}
+step(s). Below are the most recent {history_length} observations and the corresponding
+actions you took: {action_history} You are now at step {current_step} and your current
+observation is: {current_observation}. Your admissible actions for the current situation are:
+[{available_actions}].
+Now it's your turn to take one action for the current step. You should first reason step-by-step
+about the current situation, then think carefully which admissible action best advances the
+shopping goal. This reasoning process MUST be enclosed within <think> </think> tags.
+Once you've finished your reasoning, you should choose an admissible action for current step
+and present it within <action> </action> tags.
 """
+
+
+def build_webshop_invalid_action_reprompt(raw_action: str, available_actions: str) -> str:
+    return (
+        f"Your previous action was: {raw_action}. That action is not in the admissible actions "
+        f"for the current situation. Your admissible actions for the current situation are:\n"
+        f"[{available_actions}].\n"
+        "Now it's your turn to take one action for the current step. You should first reason "
+        "step-by-step about the current situation, then think carefully which admissible action "
+        "best advances the shopping goal. This reasoning process MUST be enclosed within "
+        "<think> </think> tags.\n"
+        "Once you've finished your reasoning, you should choose an admissible action for current "
+        "step and present it within <action> </action> tags."
+    )

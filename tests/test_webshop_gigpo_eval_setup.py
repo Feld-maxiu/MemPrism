@@ -1,5 +1,9 @@
 import importlib.util
+import sys
+import types
 from pathlib import Path
+from textwrap import dedent
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -86,3 +90,134 @@ def test_resolve_webshop_data_paths_falls_back_to_full_files_when_small_files_mi
 
     assert normalize(file_path) == "/cache/webshop/data/items_shuffle.json"
     assert normalize(attr_path) == "/cache/webshop/data/items_ins_v2.json"
+
+
+def _load_webshop_environment_manager():
+    import importlib
+
+    fake_torch = types.SimpleNamespace(
+        Tensor=type("FakeTensor", (), {}),
+        manual_seed=lambda seed: None,
+    )
+    fake_omegaconf = types.SimpleNamespace(OmegaConf=object())
+
+    with patch.dict(sys.modules, {"torch": fake_torch, "omegaconf": fake_omegaconf}):
+        module = importlib.import_module("agent_system.environments.env_manager")
+        module = importlib.reload(module)
+        return module.WebshopEnvironmentManager
+
+
+def test_webshop_prompt_with_history_matches_paper_wording():
+    WebshopEnvironmentManager = _load_webshop_environment_manager()
+
+    config = SimpleNamespace(env=SimpleNamespace(history_length=2), ocr=None)
+    manager = WebshopEnvironmentManager(envs=object(), projection_f=lambda actions: actions, config=config)
+    manager.tasks = ["storage ottoman bench"]
+    manager.memory.reset(batch_size=1)
+    manager.memory.store_item(
+        0,
+        {
+            "text_obs": "'Back to Search' [SEP] 'storage bench' [SEP] 'Price: $80.00'",
+            "action": "search[storage ottoman bench]",
+        },
+    )
+    manager.memory.store_item(
+        0,
+        {
+            "text_obs": "'Back to Search' [SEP] '40*40*43cm' [SEP] 'Price: $80.00'",
+            "action": "click[40*40*43cm]",
+        },
+    )
+
+    prompt = manager.build_text_obs(
+        ["'Back to Search' [SEP] 'Buy Now' [SEP] 'Price: $80.00'"],
+        [
+            {
+                "available_actions": {
+                    "has_search_bar": True,
+                    "clickables": ["back to search", "buy now"],
+                }
+            }
+        ],
+        init=False,
+    )[0]
+
+    expected = dedent(
+        """
+        You are an expert autonomous agent operating in the WebShop e-commerce environment.
+        Your task is to: storage ottoman bench. Prior to this step, you have already taken 2
+        step(s). Below are the most recent 2 observations and the corresponding
+        actions you took: Observation 1: 'Back to Search' [SEP] 'storage bench' [SEP] 'Price: $80.00'. Action 1: search[storage ottoman bench]. Observation 2: 'Back to Search' [SEP] '40*40*43cm' [SEP] 'Price: $80.00'. Action 2: click[40*40*43cm]. You are now at step 3 and your current
+        observation is: 'Back to Search' [SEP] 'Buy Now' [SEP] 'Price: $80.00'. Your admissible actions for the current situation are:
+        ['search[<your query>]', 'click[back to search]', 'click[buy now]'].
+        Now it's your turn to take one action for the current step. You should first reason step-by-step
+        about the current situation, then think carefully which admissible action best advances the
+        shopping goal. This reasoning process MUST be enclosed within <think> </think> tags.
+        Once you've finished your reasoning, you should choose an admissible action for current step
+        and present it within <action> </action> tags.
+        """
+    ).strip()
+
+    assert prompt.strip() == expected
+
+
+def test_webshop_prompt_without_history_matches_paper_wording():
+    WebshopEnvironmentManager = _load_webshop_environment_manager()
+
+    config = SimpleNamespace(env=SimpleNamespace(history_length=2), ocr=None)
+    manager = WebshopEnvironmentManager(envs=object(), projection_f=lambda actions: actions, config=config)
+    manager.tasks = ["storage ottoman bench"]
+
+    prompt = manager.build_text_obs(
+        ["'Back to Search' [SEP] 'Buy Now' [SEP] 'Price: $80.00'"],
+        [
+            {
+                "available_actions": {
+                    "has_search_bar": False,
+                    "clickables": ["back to search", "buy now"],
+                }
+            }
+        ],
+        init=True,
+    )[0]
+
+    expected = dedent(
+        """
+        You are an expert autonomous agent operating in the WebShop e-commerce environment.
+        Your task is to: storage ottoman bench. Your current observation is: 'Back to Search' [SEP] 'Buy Now' [SEP] 'Price: $80.00'. Your admissible actions for the current situation are:
+        ['click[back to search]', 'click[buy now]'].
+        Now it's your turn to take one action for the current step. You should first reason step-by-step
+        about the current situation, then think carefully which admissible action best advances the
+        shopping goal. This reasoning process MUST be enclosed within <think> </think> tags.
+        Once you've finished your reasoning, you should choose an admissible action for current step
+        and present it within <action> </action> tags.
+        """
+    ).strip()
+
+    assert prompt.strip() == expected
+
+
+def test_webshop_invalid_action_reprompt_matches_prompt_style():
+    module_path = Path("agent_system/environments/prompts/webshop.py")
+    spec = importlib.util.spec_from_file_location("webshop_prompts", module_path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec is not None
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    build_webshop_invalid_action_reprompt = module.build_webshop_invalid_action_reprompt
+
+    reprompt = build_webshop_invalid_action_reprompt(
+        raw_action="click[wrong item]",
+        available_actions="'search[<your query>]', 'click[back to search]', 'click[buy now]'",
+    )
+
+    expected = dedent(
+        """
+        Your previous action was: click[wrong item]. That action is not in the admissible actions for the current situation. Your admissible actions for the current situation are:
+        ['search[<your query>]', 'click[back to search]', 'click[buy now]'].
+        Now it's your turn to take one action for the current step. You should first reason step-by-step about the current situation, then think carefully which admissible action best advances the shopping goal. This reasoning process MUST be enclosed within <think> </think> tags.
+        Once you've finished your reasoning, you should choose an admissible action for current step and present it within <action> </action> tags.
+        """
+    ).strip()
+
+    assert reprompt == expected
