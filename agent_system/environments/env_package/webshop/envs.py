@@ -17,6 +17,36 @@ import ray
 import gym
 import numpy as np
 
+
+def build_webshop_eval_batch_sizes(total_goals: int, batch_size: int):
+    if total_goals <= 0:
+        raise ValueError(f"total_goals must be positive, got {total_goals}")
+    if batch_size <= 0:
+        raise ValueError(f"batch_size must be positive, got {batch_size}")
+
+    full_batches, remainder = divmod(total_goals, batch_size)
+    batch_sizes = [batch_size] * full_batches
+    if remainder:
+        batch_sizes.append(remainder)
+    return batch_sizes
+
+
+def _take_sequential_goal_indices(goal_indices, cursor: int, batch_size: int):
+    goal_indices = list(goal_indices)
+    if batch_size <= 0:
+        raise ValueError(f"batch_size must be positive, got {batch_size}")
+    if batch_size > len(goal_indices):
+        raise ValueError(f"batch_size {batch_size} exceeds available goals {len(goal_indices)}")
+
+    end = cursor + batch_size
+    if end <= len(goal_indices):
+        selected = goal_indices[cursor:end]
+    else:
+        selected = goal_indices[cursor:] + goal_indices[: end - len(goal_indices)]
+
+    next_cursor = end % len(goal_indices)
+    return selected, next_cursor
+
 # -----------------------------------------------------------------------------
 # Ray remote worker actor -----------------------------------------------------
 # -----------------------------------------------------------------------------
@@ -109,6 +139,8 @@ class WebshopMultiProcessEnv(gym.Env):
         self.group_n = group_n
         self.env_num = env_num
         self.num_processes = env_num * group_n
+        self.active_env_num = env_num
+        self.active_num_processes = self.num_processes
         self.is_train = is_train
         if not is_train: assert group_n == 1
 
@@ -140,6 +172,7 @@ class WebshopMultiProcessEnv(gym.Env):
 
         if not self.is_train:
             self.goal_idxs = range(500)
+            self.eval_goal_cursor = 0
         else:
             self.goal_idxs = range(500, len(goals))
             
@@ -150,14 +183,14 @@ class WebshopMultiProcessEnv(gym.Env):
     # ------------------------------------------------------------------
 
     def step(self, actions: list[str]):
-        if len(actions) != self.num_processes:
+        if len(actions) != self.active_num_processes:
             raise ValueError(
-                f'Expected {self.num_processes} actions, got {len(actions)}',
+                f'Expected {self.active_num_processes} actions, got {len(actions)}',
             )
 
         # Send step commands to all workers
         futures = []
-        for worker, action in zip(self._workers, actions):
+        for worker, action in zip(self._workers[: self.active_num_processes], actions):
             future = worker.step.remote(action)
             futures.append(future)
 
@@ -172,13 +205,25 @@ class WebshopMultiProcessEnv(gym.Env):
 
         return obs_list, reward_list, done_list, info_list
 
-    def reset(self):
-        idx = self._rng.choice(self.goal_idxs, size=self.env_num, replace=False)
+    def reset(self, batch_size: int = None):
+        if self.is_train:
+            batch_env_num = self.env_num
+            idx = self._rng.choice(self.goal_idxs, size=batch_env_num, replace=False)
+        else:
+            batch_env_num = self.env_num if batch_size is None else int(batch_size)
+            idx, self.eval_goal_cursor = _take_sequential_goal_indices(
+                self.goal_idxs,
+                self.eval_goal_cursor,
+                batch_env_num,
+            )
+
+        self.active_env_num = batch_env_num
+        self.active_num_processes = batch_env_num * self.group_n
         idx = np.repeat(idx, self.group_n).tolist()
 
         # Send reset commands to all workers
         futures = []
-        for worker, i in zip(self._workers, idx):
+        for worker, i in zip(self._workers[: self.active_num_processes], idx):
             future = worker.reset.remote(i)
             futures.append(future)
 

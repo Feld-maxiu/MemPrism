@@ -24,6 +24,7 @@ VAL_FILE="${VAL_FILE:-${TEXT_DATA_DIR}/test.parquet}"
 
 PROJECT_NAME="${PROJECT_NAME:-qwen2.5_vl_7b_webshop_eval}"
 EXPERIMENT_NAME="${EXPERIMENT_NAME:-gigpo_native_qwen25vl7b_webshop_test_seed${SEED}}"
+VALIDATION_DATA_DIR="${VALIDATION_DATA_DIR:-${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/outputs/webshop_eval_trajectories/${EXPERIMENT_NAME}}"
 
 export VLLM_ATTENTION_BACKEND="${VLLM_ATTENTION_BACKEND:-XFORMERS}"
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1,2,3}"
@@ -153,6 +154,7 @@ python3 -m verl.trainer.main_ppo \
     trainer.logger=['console'] \
     trainer.project_name="${PROJECT_NAME}" \
     trainer.experiment_name="${EXPERIMENT_NAME}" \
+    trainer.validation_data_dir="${VALIDATION_DATA_DIR}" \
     trainer.n_gpus_per_node=4 \
     trainer.nnodes=1 \
     trainer.save_freq=-1 \

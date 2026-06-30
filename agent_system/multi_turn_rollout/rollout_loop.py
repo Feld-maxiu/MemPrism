@@ -311,6 +311,7 @@ class TrajectoryCollector:
             gen_batch: DataProto, 
             actor_rollout_wg, 
             envs: EnvironmentManagerBase,
+            is_train: bool = True,
             ) -> DataProto:
         """
         Collects trajectories through parallel agent-environment agent_loop.
@@ -330,7 +331,11 @@ class TrajectoryCollector:
         batch_size = len(gen_batch.batch)
 
         # Initial observations from the environment
-        obs, infos = envs.reset(kwargs=gen_batch.non_tensor_batch.pop('env_kwargs', None))
+        reset_kwargs = gen_batch.non_tensor_batch.pop('env_kwargs', None)
+        if self.config.env.env_name == "Webshop" and not is_train:
+            reset_kwargs = dict(reset_kwargs or {})
+            reset_kwargs.setdefault("batch_size", batch_size)
+        obs, infos = envs.reset(kwargs=reset_kwargs)
 
         lenght_obs = len(obs['text']) if obs['text'] is not None else len(obs['image'])
         assert len(gen_batch.batch) == lenght_obs, f"gen_batch size {len(gen_batch.batch)} does not match obs size {lenght_obs}"
@@ -553,6 +558,7 @@ class TrajectoryCollector:
                 gen_batch=gen_batch,
                 actor_rollout_wg=actor_rollout_wg,
                 envs=envs,
+                is_train=is_train,
             )
         assert len(total_batch_list) == len(total_episode_rewards)
         assert len(total_batch_list) == len(total_episode_lengths)

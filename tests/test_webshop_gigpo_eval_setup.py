@@ -60,6 +60,7 @@ def test_webshop_eval_script_uses_expected_gigpo_defaults():
     assert 'MAX_RESPONSE_LENGTH="${MAX_RESPONSE_LENGTH:-1024}"' in script_text
     assert 'data.max_prompt_length="${MAX_PROMPT_LENGTH}"' in script_text
     assert 'data.max_response_length="${MAX_RESPONSE_LENGTH}"' in script_text
+    assert 'trainer.validation_data_dir="${VALIDATION_DATA_DIR}"' in script_text
     assert 'trainer.n_gpus_per_node=4' in script_text
     assert 'actor_rollout_ref.rollout.tensor_model_parallel_size=4' in script_text
 
@@ -221,3 +222,88 @@ def test_webshop_invalid_action_reprompt_matches_prompt_style():
     ).strip()
 
     assert reprompt == expected
+
+
+def test_webshop_prompt_truncates_history_instead_of_dropping_it():
+    WebshopEnvironmentManager = _load_webshop_environment_manager()
+
+    config = SimpleNamespace(env=SimpleNamespace(history_length=2), ocr=None)
+    manager = WebshopEnvironmentManager(envs=object(), projection_f=lambda actions: actions, config=config)
+    manager.MAX_PROMPT_CHAR_LENGTH = 1100
+    manager.tasks = ["storage ottoman bench"]
+    manager.memory.reset(batch_size=1)
+    manager.memory.store_item(
+        0,
+        {
+            "text_obs": "A" * 700,
+            "action": "search[storage ottoman bench]",
+        },
+    )
+    manager.memory.store_item(
+        0,
+        {
+            "text_obs": "B" * 700,
+            "action": "click[40*40*43cm]",
+        },
+    )
+
+    prompt = manager.build_text_obs(
+        ["'Back to Search' [SEP] '" + ("C" * 300) + "'"],
+        [
+            {
+                "available_actions": {
+                    "has_search_bar": False,
+                    "clickables": ["back to search", "buy now"],
+                }
+            }
+        ],
+        init=False,
+    )[0]
+
+    assert "Prior to this step" in prompt
+    assert "Observation 1:" in prompt
+    assert "Observation 2:" in prompt
+    assert "..." in prompt
+    assert len(prompt) <= manager.MAX_PROMPT_CHAR_LENGTH
+
+
+def test_webshop_eval_batch_sizes_cover_official_test_split():
+    module_path = Path("agent_system/environments/env_package/webshop/envs.py")
+    spec = importlib.util.spec_from_file_location("webshop_envs", module_path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec is not None
+    assert spec.loader is not None
+
+    fake_ray = types.SimpleNamespace(is_initialized=lambda: True)
+    fake_gym = types.SimpleNamespace(Env=object)
+    with patch.dict(sys.modules, {"ray": fake_ray, "gym": fake_gym}):
+        spec.loader.exec_module(module)
+
+    batch_sizes = module.build_webshop_eval_batch_sizes(500, 16)
+
+    assert batch_sizes == ([16] * 31) + [4]
+    assert sum(batch_sizes) == 500
+
+
+def test_webshop_eval_goal_indices_cover_official_test_split_in_order():
+    module_path = Path("agent_system/environments/env_package/webshop/envs.py")
+    spec = importlib.util.spec_from_file_location("webshop_envs", module_path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec is not None
+    assert spec.loader is not None
+
+    fake_ray = types.SimpleNamespace(is_initialized=lambda: True)
+    fake_gym = types.SimpleNamespace(Env=object)
+    with patch.dict(sys.modules, {"ray": fake_ray, "gym": fake_gym}):
+        spec.loader.exec_module(module)
+
+    take_indices = module._take_sequential_goal_indices
+
+    collected = []
+    cursor = 0
+    for batch_size in ([16] * 31) + [4]:
+        indices, cursor = take_indices(range(500), cursor, batch_size)
+        collected.extend(indices)
+
+    assert collected == list(range(500))
+    assert cursor == 0

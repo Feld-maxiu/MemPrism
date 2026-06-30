@@ -746,6 +746,117 @@ class RayPPOTrainer:
 
         return metrics
 
+    def _get_webshop_eval_batch_sizes(self):
+        if self.config.env.env_name != "Webshop":
+            return None
+
+        from agent_system.environments.env_package.webshop.envs import build_webshop_eval_batch_sizes
+
+        total_goals = OmegaConf.select(self.config, "env.webshop.eval_goal_count")
+        if total_goals is None:
+            total_goals = 500
+        return build_webshop_eval_batch_sizes(int(total_goals), int(self.config.data.val_batch_size))
+
+    def _next_validation_batch(self, val_iterator, target_batch_size=None):
+        if target_batch_size is None:
+            return DataProto.from_single_dict(next(val_iterator)), val_iterator
+
+        chunks = []
+        remaining = int(target_batch_size)
+        while remaining > 0:
+            try:
+                test_data = next(val_iterator)
+            except StopIteration:
+                val_iterator = iter(self.val_dataloader)
+                test_data = next(val_iterator)
+
+            candidate = DataProto.from_single_dict(test_data)
+            if len(candidate) == 0:
+                raise RuntimeError("Validation dataloader yielded an empty batch.")
+
+            take = min(len(candidate), remaining)
+            chunks.append(candidate[:take])
+            remaining -= take
+
+        if len(chunks) == 1:
+            return chunks[0], val_iterator
+        return DataProto.concat(chunks), val_iterator
+
+    def _prepare_validation_trajectory_path(self):
+        dump_dir = self.config.trainer.get("validation_data_dir", None)
+        if not dump_dir:
+            return None
+
+        os.makedirs(dump_dir, exist_ok=True)
+        dump_path = os.path.join(dump_dir, f"val_step_{self.global_steps}.jsonl")
+        with open(dump_path, "w", encoding="utf-8"):
+            pass
+        return dump_path
+
+    @staticmethod
+    def _to_jsonable(value):
+        if isinstance(value, np.ndarray):
+            if value.ndim == 0:
+                return RayPPOTrainer._to_jsonable(value.item())
+            return [RayPPOTrainer._to_jsonable(item) for item in value.tolist()]
+        if isinstance(value, np.generic):
+            return value.item()
+        if isinstance(value, torch.Tensor):
+            return RayPPOTrainer._to_jsonable(value.detach().cpu().tolist())
+        if isinstance(value, (list, tuple)):
+            return [RayPPOTrainer._to_jsonable(item) for item in value]
+        if isinstance(value, dict):
+            return {key: RayPPOTrainer._to_jsonable(val) for key, val in value.items()}
+        return value
+
+    def _append_validation_trajectories(self, batch, dump_path, validation_batch_idx, step_scores=None):
+        if not dump_path:
+            return
+
+        input_texts = [self.tokenizer.decode(ids, skip_special_tokens=True) for ids in batch.batch["input_ids"]]
+        output_texts = [self.tokenizer.decode(ids, skip_special_tokens=True) for ids in batch.batch["responses"]]
+        traj_uids = batch.non_tensor_batch["traj_uid"]
+        grouped_records = {}
+
+        def value_at(key, row_idx, default=None):
+            values = batch.non_tensor_batch.get(key)
+            if values is None:
+                return default
+            return values[row_idx]
+
+        for row_idx, traj_uid in enumerate(traj_uids):
+            traj_uid = str(traj_uid)
+            record = grouped_records.setdefault(
+                traj_uid,
+                {
+                    "global_step": int(self.global_steps),
+                    "validation_batch_index": int(validation_batch_idx),
+                    "traj_uid": traj_uid,
+                    "data_source": self._to_jsonable(value_at("data_source", row_idx, "unknown")),
+                    "episode_rewards": self._to_jsonable(value_at("episode_rewards", row_idx)),
+                    "episode_lengths": self._to_jsonable(value_at("episode_lengths", row_idx)),
+                    "tool_callings": self._to_jsonable(value_at("tool_callings", row_idx)),
+                    "is_success": self._to_jsonable(value_at("is_success", row_idx)),
+                    "trajectory": [],
+                },
+            )
+            record["trajectory"].append(
+                {
+                    "step": len(record["trajectory"]) + 1,
+                    "prompt": input_texts[row_idx],
+                    "observation": self._to_jsonable(value_at("anchor_obs", row_idx)),
+                    "response": output_texts[row_idx],
+                    "reward": self._to_jsonable(value_at("rewards", row_idx)),
+                    "step_score": None if step_scores is None else self._to_jsonable(step_scores[row_idx]),
+                    "is_action_valid": self._to_jsonable(value_at("is_action_valid", row_idx)),
+                    "active_mask": self._to_jsonable(value_at("active_masks", row_idx)),
+                }
+            )
+
+        with open(dump_path, "a", encoding="utf-8") as fout:
+            for record in grouped_records.values():
+                fout.write(json.dumps(record, ensure_ascii=False) + "\n")
+
     def _validate(self):
         reward_tensor_lst = []
         data_source_lst = []
@@ -766,11 +877,19 @@ class RayPPOTrainer:
         # Lists to collect memory visual token counts across validation batches
         memory_visual_token_counts = []
 
-        # Add progress bar for validation
-        val_progress_bar = tqdm(total=len(self.val_dataloader), desc="Validation Progress")
+        webshop_eval_batch_sizes = self._get_webshop_eval_batch_sizes()
+        if webshop_eval_batch_sizes is None:
+            validation_plan = [None] * len(self.val_dataloader)
+        else:
+            validation_plan = webshop_eval_batch_sizes
+        validation_trajectory_path = self._prepare_validation_trajectory_path()
 
-        for test_data in self.val_dataloader:
-            test_batch = DataProto.from_single_dict(test_data)
+        # Add progress bar for validation
+        val_progress_bar = tqdm(total=len(validation_plan), desc="Validation Progress")
+        val_iterator = iter(self.val_dataloader)
+
+        for batch_idx, target_batch_size in enumerate(validation_plan):
+            test_batch, val_iterator = self._next_validation_batch(val_iterator, target_batch_size)
 
             # repeat test batch
             test_batch = test_batch.repeat(repeat_times=self.config.actor_rollout_ref.rollout.val_kwargs.n, interleave=True)
@@ -859,6 +978,12 @@ class RayPPOTrainer:
             reward_tensor = result["reward_tensor"]
             scores = reward_tensor.sum(-1).cpu().tolist()
             sample_scores.extend(scores)
+            self._append_validation_trajectories(
+                batch=test_batch,
+                dump_path=validation_trajectory_path,
+                validation_batch_idx=batch_idx,
+                step_scores=scores,
+            )
 
             reward_tensor_lst.append(reward_tensor)
             data_source_lst.append(test_batch.non_tensor_batch.get('data_source', ['unknown'] * reward_tensor.shape[0]))
@@ -880,6 +1005,7 @@ class RayPPOTrainer:
             # Update validation progress bar
             val_progress_bar.update(1)
 
+        val_progress_bar.close()
         self._maybe_log_val_generations(inputs=sample_inputs, outputs=sample_outputs, scores=sample_scores)
 
         reward_tensor = torch.cat(reward_tensor_lst, dim=0).sum(-1).cpu()  # (batch_size,)

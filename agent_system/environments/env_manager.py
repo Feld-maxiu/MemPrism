@@ -421,12 +421,16 @@ class GymCardEnvironmentManager(EnvironmentManagerBase):
 
 
 class WebshopEnvironmentManager(EnvironmentManagerBase):
+    MAX_PROMPT_CHAR_LENGTH = 13000
+
     def __init__(self, envs, projection_f, config):
         self.memory = SimpleMemory()
         super().__init__(envs, projection_f, config)
     
     def reset(self, kwargs) -> Dict[str, Any]:
-        obs, infos = self.envs.reset()
+        reset_kwargs = kwargs if isinstance(kwargs, dict) else {}
+        batch_size = reset_kwargs.get("batch_size")
+        obs, infos = self.envs.reset(batch_size=batch_size)
         self.tasks = self.extract_task(obs)
         obs = self.format_obs(obs)
         # infos = [None] * self.envs.num_envs
@@ -503,17 +507,101 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
     def _normalize_prompt_text(text: str) -> str:
         return str(text).replace("\n", " ").strip()
 
-    def _format_history_for_prompt(self, env_idx: int, history_length: int) -> Tuple[str, int]:
+    @staticmethod
+    def _truncate_middle(text: str, max_chars: int) -> str:
+        text = str(text)
+        if max_chars <= 0:
+            return ""
+        if len(text) <= max_chars:
+            return text
+        if max_chars <= 3:
+            return text[:max_chars]
+
+        left_chars = (max_chars - 3) // 2
+        right_chars = max_chars - 3 - left_chars
+        if right_chars <= 0:
+            return text[:left_chars] + "..."
+        return text[:left_chars] + "..." + text[-right_chars:]
+
+    def _format_history_for_prompt(
+        self,
+        env_idx: int,
+        history_length: int,
+        max_chars: Optional[int] = None,
+    ) -> Tuple[str, int]:
         history_records = self.memory[env_idx][-history_length:] if history_length > 0 else self.memory[env_idx]
-        history_chunks = []
-
+        normalized_records = []
         for idx, record in enumerate(history_records, start=1):
-            obs_text = self._normalize_prompt_text(record.get("text_obs", ""))
-            action_text = self._normalize_prompt_text(record.get("action", ""))
-            history_chunks.append(f"Observation {idx}: {obs_text}. Action {idx}: {action_text}.")
+            normalized_records.append(
+                (
+                    idx,
+                    self._normalize_prompt_text(record.get("text_obs", "")),
+                    self._normalize_prompt_text(record.get("action", "")),
+                )
+            )
 
-        return " ".join(history_chunks), len(history_records)
-            
+        def build_history(observations: List[str]) -> str:
+            history_chunks = []
+            for (step_idx, _obs_text, action_text), obs_text in zip(normalized_records, observations):
+                history_chunks.append(f"Observation {step_idx}: {obs_text}. Action {step_idx}: {action_text}.")
+            return " ".join(history_chunks)
+
+        observation_texts = [obs_text for _, obs_text, _ in normalized_records]
+        full_history = build_history(observation_texts)
+        if max_chars is None or len(full_history) <= max_chars:
+            return full_history, len(history_records)
+
+        fixed_length = 0
+        for step_idx, _obs_text, action_text in normalized_records:
+            fixed_length += len(f"Observation {step_idx}: . Action {step_idx}: {action_text}.")
+        fixed_length += max(0, len(normalized_records) - 1)
+
+        available_for_observations = max(0, max_chars - fixed_length)
+        if not normalized_records:
+            return "", 0
+
+        total_weight = sum(range(1, len(normalized_records) + 1))
+        truncated_observations = []
+        remaining_budget = available_for_observations
+
+        for idx, (_, obs_text, _action_text) in enumerate(normalized_records, start=1):
+            if idx == len(normalized_records):
+                budget = remaining_budget
+            else:
+                budget = int(available_for_observations * idx / total_weight)
+                budget = min(budget, remaining_budget)
+            truncated_observations.append(self._truncate_middle(obs_text, budget))
+            remaining_budget = max(0, remaining_budget - budget)
+
+        return build_history(truncated_observations), len(history_records)
+
+    def _build_webshop_prompt(
+        self,
+        task_description: str,
+        current_observation: str,
+        available_actions: str,
+        action_history: str = "",
+        step_count: int = 0,
+        history_length: int = 0,
+        current_step: int = 1,
+        include_history: bool = False,
+    ) -> str:
+        if include_history:
+            return WEBSHOP_TEMPLATE.format(
+                task_description=task_description,
+                step_count=step_count,
+                history_length=history_length,
+                action_history=action_history,
+                current_step=current_step,
+                current_observation=current_observation,
+                available_actions=available_actions,
+            )
+        return WEBSHOP_TEMPLATE_NO_HIS.format(
+            task_description=task_description,
+            current_observation=current_observation,
+            available_actions=available_actions,
+        )
+
     def build_text_obs(self, text_obs: List[str], infos: List[List[str]], init: bool = False) -> List[str]:
         """
         This function builds the text observation for the agent.
@@ -525,31 +613,126 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
             available_actions = self.format_avail_actions(infos[i]['available_actions'])
             reformatted_available_actions = ", ".join(f"'{s}'" for s in available_actions)
 
+            task_description = self.tasks[i]
+            normalized_observation = self._normalize_prompt_text(text_obs[i])
+
             if init or self.config.env.history_length <= 0:
-                obs = WEBSHOP_TEMPLATE_NO_HIS.format(
-                    task_description=self.tasks[i],
-                    current_observation=text_obs[i],
-                    available_actions=reformatted_available_actions
+                fixed_chars = len(
+                    self._build_webshop_prompt(
+                        task_description=task_description,
+                        current_observation="",
+                        available_actions=reformatted_available_actions,
+                        include_history=False,
+                    )
+                )
+                observation_budget = max(0, self.MAX_PROMPT_CHAR_LENGTH - fixed_chars)
+                truncated_observation = self._truncate_middle(normalized_observation, observation_budget)
+                obs = self._build_webshop_prompt(
+                    task_description=task_description,
+                    current_observation=truncated_observation,
+                    available_actions=reformatted_available_actions,
+                    include_history=False,
                 )
             else:
                 history_limit = int(getattr(self.config.env, "history_length", 0))
-                action_history, valid_history_length = self._format_history_for_prompt(i, history_limit)
-                obs = WEBSHOP_TEMPLATE.format(
-                    task_description=self.tasks[i],
-                    step_count=len(self.memory[i]),
-                    history_length=valid_history_length,
-                    action_history=action_history,
-                    current_step=len(self.memory[i]) + 1,
-                    current_observation=text_obs[i],
-                    available_actions=reformatted_available_actions
-                )
-                if len(obs) > 13000:
-                    print(f"Warning len(obs)={len(obs)} is too long")
-                    obs = WEBSHOP_TEMPLATE_NO_HIS.format(
-                        task_description=self.tasks[i],
-                        current_observation=text_obs[i],
-                        available_actions=reformatted_available_actions
+                _, valid_history_length = self._format_history_for_prompt(i, history_limit)
+                fixed_chars = len(
+                    self._build_webshop_prompt(
+                        task_description=task_description,
+                        current_observation="",
+                        available_actions=reformatted_available_actions,
+                        action_history="",
+                        step_count=len(self.memory[i]),
+                        history_length=valid_history_length,
+                        current_step=len(self.memory[i]) + 1,
+                        include_history=True,
                     )
+                )
+                max_dynamic_chars = self.MAX_PROMPT_CHAR_LENGTH - fixed_chars
+                minimal_history_chars = len(self._format_history_for_prompt(i, history_limit, max_chars=0)[0])
+                min_observation_chars = 64
+
+                if max_dynamic_chars <= 0 or max_dynamic_chars < minimal_history_chars + min_observation_chars:
+                    print("Warning len(obs) exceeds limit with history overhead; falling back to shorter history-free prompt")
+                    fallback_fixed_chars = len(
+                        self._build_webshop_prompt(
+                            task_description=task_description,
+                            current_observation="",
+                            available_actions=reformatted_available_actions,
+                            include_history=False,
+                        )
+                    )
+                    fallback_budget = max(0, self.MAX_PROMPT_CHAR_LENGTH - fallback_fixed_chars)
+                    truncated_observation = self._truncate_middle(normalized_observation, fallback_budget)
+                    obs = self._build_webshop_prompt(
+                        task_description=task_description,
+                        current_observation=truncated_observation,
+                        available_actions=reformatted_available_actions,
+                        include_history=False,
+                    )
+                else:
+                    observation_budget = min(len(normalized_observation), max_dynamic_chars - minimal_history_chars)
+                    observation_budget = max(min_observation_chars, observation_budget)
+                    history_budget = max(0, max_dynamic_chars - observation_budget)
+                    action_history, valid_history_length = self._format_history_for_prompt(
+                        i,
+                        history_limit,
+                        max_chars=history_budget,
+                    )
+                    truncated_observation = self._truncate_middle(normalized_observation, observation_budget)
+                    obs = self._build_webshop_prompt(
+                        task_description=task_description,
+                        current_observation=truncated_observation,
+                        available_actions=reformatted_available_actions,
+                        action_history=action_history,
+                        step_count=len(self.memory[i]),
+                        history_length=valid_history_length,
+                        current_step=len(self.memory[i]) + 1,
+                        include_history=True,
+                    )
+
+                    while len(obs) > self.MAX_PROMPT_CHAR_LENGTH and observation_budget > 0:
+                        overflow = len(obs) - self.MAX_PROMPT_CHAR_LENGTH
+                        observation_budget = max(0, observation_budget - overflow)
+                        history_budget = max(0, max_dynamic_chars - observation_budget)
+                        action_history, valid_history_length = self._format_history_for_prompt(
+                            i,
+                            history_limit,
+                            max_chars=history_budget,
+                        )
+                        truncated_observation = self._truncate_middle(normalized_observation, observation_budget)
+                        obs = self._build_webshop_prompt(
+                            task_description=task_description,
+                            current_observation=truncated_observation,
+                            available_actions=reformatted_available_actions,
+                            action_history=action_history,
+                            step_count=len(self.memory[i]),
+                            history_length=valid_history_length,
+                            current_step=len(self.memory[i]) + 1,
+                            include_history=True,
+                        )
+
+                    if len(obs) > self.MAX_PROMPT_CHAR_LENGTH:
+                        print(
+                            f"Warning len(obs)={len(obs)} still exceeds limit after truncation; "
+                            f"falling back to shorter history-free prompt",
+                        )
+                        fallback_fixed_chars = len(
+                            self._build_webshop_prompt(
+                                task_description=task_description,
+                                current_observation="",
+                                available_actions=reformatted_available_actions,
+                                include_history=False,
+                            )
+                        )
+                        fallback_budget = max(0, self.MAX_PROMPT_CHAR_LENGTH - fallback_fixed_chars)
+                        truncated_observation = self._truncate_middle(normalized_observation, fallback_budget)
+                        obs = self._build_webshop_prompt(
+                            task_description=task_description,
+                            current_observation=truncated_observation,
+                            available_actions=reformatted_available_actions,
+                            include_history=False,
+                        )
 
             postprocess_text_obs.append(obs)
 
