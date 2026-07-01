@@ -981,11 +981,36 @@ class VLMModelClient:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
-            print(f"  API error {e.code}: {e.read().decode()[:500]}", file=sys.stderr)
-            return {}
+            body = e.read().decode("utf-8", errors="replace")
+            print(f"  API error {e.code}: {body[:500]}", file=sys.stderr)
+            try:
+                parsed = json.loads(body)
+            except Exception:
+                parsed = None
+
+            if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
+                return {
+                    "error": dict(parsed["error"]),
+                    "_http_status": e.code,
+                }
+
+            return {
+                "error": {
+                    "message": body[:2000] or f"HTTP {e.code}",
+                    "type": "HTTPError",
+                    "code": e.code,
+                },
+                "_http_status": e.code,
+            }
         except Exception as e:
             print(f"  Request failed: {e}", file=sys.stderr)
-            return {}
+            return {
+                "error": {
+                    "message": str(e),
+                    "type": type(e).__name__,
+                    "code": None,
+                }
+            }
 
     def list_models(self) -> List[str]:
         req = urllib.request.Request(

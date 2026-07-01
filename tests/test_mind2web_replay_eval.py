@@ -221,3 +221,40 @@ def test_run_evaluation_fails_fast_when_model_api_returns_empty_response():
             )
     finally:
         shutil.rmtree(case_root, ignore_errors=True)
+
+
+def test_run_evaluation_surfaces_model_api_error_details():
+    from scripts.evaluate_qwen_mind2web import run_evaluation
+
+    class ErrorClient:
+        api_base = "http://localhost:8000/v1"
+        model_name = "Qwen2.5-VL-7B-Instruct"
+
+        def chat(self, messages, temperature=0.0, max_tokens=256):
+            del messages, temperature, max_tokens
+            return {
+                "error": {
+                    "message": (
+                        "This model's maximum context length is 8192 tokens. "
+                        "However, your request has 12196 input tokens."
+                    ),
+                    "type": "BadRequestError",
+                    "code": 400,
+                }
+            }
+
+    case_root = _case_root("eval_api_error_detail")
+    try:
+        parquet_path = _prepare_index(case_root)
+        output_dir = case_root / "results"
+
+        with pytest.raises(RuntimeError, match="maximum context length is 8192"):
+            run_evaluation(
+                mind2web_data=case_root,
+                index_parquet=parquet_path,
+                client=ErrorClient(),
+                output_dir=output_dir,
+                history_length=2,
+            )
+    finally:
+        shutil.rmtree(case_root, ignore_errors=True)

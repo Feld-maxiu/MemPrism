@@ -12,6 +12,7 @@ def test_run_qwen_mind2web_eval_script_contains_expected_launcher_contract():
         'INDEX_PARQUET="${INDEX_PARQUET:-data/mind2web_evolvingrl_style/test.parquet}"',
         'POLICY_GPUS="${POLICY_GPUS:-0,1,2,3}"',
         'POLICY_TP="${POLICY_TP:-4}"',
+        'MAX_MODEL_LEN="${MAX_MODEL_LEN:-32768}"',
         '--served-model-name "${SERVED_MODEL_NAME}"',
         'curl -s "http://localhost:${POLICY_PORT}/health"',
         'python "${REPO_ROOT}/scripts/evaluate_qwen_mind2web.py"',

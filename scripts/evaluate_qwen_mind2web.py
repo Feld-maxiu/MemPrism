@@ -47,6 +47,20 @@ def _require_chat_result(result: Mapping[str, Any], client: Any) -> None:
     choices = result.get("choices", []) if isinstance(result, Mapping) else []
     if choices:
         return
+    error = result.get("error") if isinstance(result, Mapping) else None
+    if isinstance(error, Mapping):
+        message = str(error.get("message") or "unknown API error").strip()
+        error_type = str(error.get("type") or "APIError").strip()
+        error_code = error.get("code")
+        detail = f"{error_type}"
+        if error_code not in (None, ""):
+            detail = f"{detail} {error_code}"
+        raise RuntimeError(
+            "Model API request failed from "
+            f"{getattr(client, 'api_base', '<unknown-api>')} "
+            f"for model {getattr(client, 'model_name', '<unknown-model>')}: "
+            f"{detail}: {message}"
+        )
     raise RuntimeError(
         "Model API request failed: empty response from "
         f"{getattr(client, 'api_base', '<unknown-api>')} "
