@@ -203,3 +203,25 @@ def test_snapshot_without_interactive_elements_emits_fallback_tree_repr():
     assert snapshot.elements == []
     assert "(no interactive elements)" in snapshot.snapshot_text
     assert "Hello world" in snapshot.snapshot_text
+
+
+def test_snapshot_truncates_large_element_lists_but_keeps_gold_element():
+    from agent_system.environments.env_package.mind2web.snapshot import build_openclaw_style_snapshot
+
+    html = "<html><body>" + "".join(
+        f'<button backend_node_id="{idx}">Button {idx}</button>'
+        for idx in range(1, 21)
+    ) + "</body></html>"
+    action = {
+        "cleaned_html": html,
+        "raw_html": html,
+        "operation": {"op": "CLICK"},
+        "pos_candidates": [{"backend_node_id": "20", "tag": "button", "attributes": "{}"}],
+    }
+
+    snapshot = build_openclaw_style_snapshot(action, max_lines=4, max_chars=220)
+
+    assert len(snapshot.elements) <= 4
+    assert any(element.backend_node_id == "20" for element in snapshot.elements)
+    assert "Button 20" in snapshot.snapshot_text
+    assert "omitted" in snapshot.snapshot_text

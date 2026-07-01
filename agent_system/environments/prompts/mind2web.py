@@ -28,8 +28,8 @@ Put the final JSON action inside <action>...</action>.
 MIND2WEB_TEMPLATE = """
 You are an expert autonomous agent operating in an offline replay web environment.
 Your task is to: {task_description}. Prior to this step, you have already taken {step_count}
-step(s). Below are the most recent {history_length} observations and the corresponding
-actions you took: {action_history}
+step(s). Below are the most recent {history_length} actions you took:
+{action_history}
 
 You are now at step {current_step} and your current compact page snapshot is:
 {current_observation}

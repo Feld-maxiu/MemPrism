@@ -61,6 +61,8 @@ DETAIL_ATTRIBUTE_PRIORITY = [
     "aria-label",
     "type",
 ]
+DEFAULT_MAX_SNAPSHOT_LINES = 300
+DEFAULT_MAX_SNAPSHOT_CHARS = 28000
 
 
 @dataclass
@@ -269,6 +271,64 @@ def _format_element_line(element: CompactElement) -> str:
     return f"- {element.role}{name_part} [ref={element.ref}]{nth_part}{detail_part}"
 
 
+def _renumber_elements(elements: List[CompactElement]) -> List[CompactElement]:
+    renumbered: List[CompactElement] = []
+    for idx, element in enumerate(elements, start=1):
+        renumbered.append(
+            CompactElement(
+                ref=f"e{idx}",
+                backend_node_id=element.backend_node_id,
+                role=element.role,
+                name=element.name,
+                tag=element.tag,
+                details=list(element.details),
+                search_text=element.search_text,
+                nth=element.nth,
+            )
+        )
+    return renumbered
+
+
+def _truncate_elements(
+    elements: List[CompactElement],
+    positive_candidate_ids: set[str],
+    max_lines: int,
+    max_chars: int,
+) -> tuple[List[CompactElement], int]:
+    if max_lines <= 0 or max_chars <= 0:
+        return elements, 0
+
+    lines = [_format_element_line(element) for element in elements]
+    total_chars = sum(len(line) + 1 for line in lines)
+    if len(elements) <= max_lines and total_chars <= max_chars:
+        return elements, 0
+
+    keep_indices = {
+        idx
+        for idx, element in enumerate(elements)
+        if element.backend_node_id and element.backend_node_id in positive_candidate_ids
+    }
+    kept_chars = sum(len(lines[idx]) + 1 for idx in keep_indices)
+    kept_count = len(keep_indices)
+
+    for idx, line in enumerate(lines):
+        if idx in keep_indices:
+            continue
+        if kept_count >= max_lines:
+            break
+        line_cost = len(line) + 1
+        if kept_count > 0 and kept_chars + line_cost > max_chars:
+            break
+        keep_indices.add(idx)
+        kept_chars += line_cost
+        kept_count += 1
+
+    kept_elements = [element for idx, element in enumerate(elements) if idx in keep_indices]
+    kept_elements = _renumber_elements(kept_elements)
+    omitted_count = len(elements) - len(kept_elements)
+    return kept_elements, omitted_count
+
+
 def _tree_repr(node: DomNode, depth: int = 0, lines: Optional[List[str]] = None) -> List[str]:
     if lines is None:
         lines = []
@@ -320,7 +380,11 @@ def _snapshot_from_html(html: str, positive_candidate_ids: set[str]) -> tuple[Li
     return [], snapshot_text
 
 
-def build_openclaw_style_snapshot(action: Mapping[str, Any]) -> CompactSnapshot:
+def build_openclaw_style_snapshot(
+    action: Mapping[str, Any],
+    max_lines: int = DEFAULT_MAX_SNAPSHOT_LINES,
+    max_chars: int = DEFAULT_MAX_SNAPSHOT_CHARS,
+) -> CompactSnapshot:
     primary_field = choose_html_field(action)
     positive_candidate_ids = _candidate_backend_ids(action)
     primary_html = str(action.get(primary_field) or "")
@@ -341,6 +405,12 @@ def build_openclaw_style_snapshot(action: Mapping[str, Any]) -> CompactSnapshot:
             used_raw_fallback = bool(elements)
             if elements:
                 html_field_used = "raw_html"
+
+    if elements:
+        elements, omitted_count = _truncate_elements(elements, positive_candidate_ids, max_lines=max_lines, max_chars=max_chars)
+        snapshot_text = "\n".join(_format_element_line(element) for element in elements)
+        if omitted_count > 0:
+            snapshot_text = f"{snapshot_text}\n... {omitted_count} more interactive elements omitted ..."
 
     fallback_tree_repr = ""
     if snapshot_text.startswith("(no interactive elements)"):

@@ -123,6 +123,27 @@ def test_replay_env_advances_on_correct_action_and_tracks_metrics():
         shutil.rmtree(case_root, ignore_errors=True)
 
 
+def test_replay_env_builds_brief_action_only_history():
+    from agent_system.environments.env_package.mind2web.replay_env import Mind2WebReplayEnv
+
+    case_root = _case_root("replay_brief_history")
+    try:
+        parquet_path = _prepare_index(case_root)
+        records = pd.read_parquet(parquet_path).to_dict(orient="records")
+        env = Mind2WebReplayEnv(case_root, records, history_length=2)
+
+        env.reset(index=0)
+        env.step({"op": "TYPE", "ref": "e1", "value": "Boston"})
+        prompt = env.build_prompt()
+
+        assert "Observation 1:" not in prompt
+        assert 'placeholder="Search flights"' not in prompt
+        assert '"op": "TYPE"' in prompt
+        assert '"value": "Boston"' in prompt
+    finally:
+        shutil.rmtree(case_root, ignore_errors=True)
+
+
 def test_replay_env_stops_on_wrong_action():
     from agent_system.environments.env_package.mind2web.replay_env import Mind2WebReplayEnv
 

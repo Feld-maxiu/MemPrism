@@ -137,7 +137,6 @@ class Mind2WebReplayEnv:
             self.correct_steps += 1
             self.history.append(
                 {
-                    "observation": self._current_snapshot.snapshot_text if self._current_snapshot is not None else "",
                     "action": dict(parsed_action),
                 }
             )
@@ -202,10 +201,7 @@ class Mind2WebReplayEnv:
         start_index = len(self.history) - len(recent) + 1
         chunks = []
         for idx, entry in enumerate(recent, start=start_index):
-            chunks.append(
-                f"Observation {idx}: {entry['observation']}\n"
-                f"Action {idx}: {json.dumps(entry['action'], ensure_ascii=False)}"
-            )
+            chunks.append(f"Step {idx}: {json.dumps(entry['action'], ensure_ascii=False)}")
         return "\n\n".join(chunks)
 
     def _build_step_info(
