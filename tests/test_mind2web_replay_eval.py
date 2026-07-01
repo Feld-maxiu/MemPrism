@@ -4,6 +4,7 @@ import uuid
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 
 def _case_root(case_name: str) -> Path:
@@ -190,5 +191,33 @@ def test_run_evaluation_writes_metrics_and_compact_step_logs():
         assert len(steps) == 2
         assert "[ref=e1]" in steps[0]["observation"]
         assert "<html>" not in steps[0]["observation"]
+    finally:
+        shutil.rmtree(case_root, ignore_errors=True)
+
+
+def test_run_evaluation_fails_fast_when_model_api_returns_empty_response():
+    from scripts.evaluate_qwen_mind2web import run_evaluation
+
+    class UnavailableClient:
+        api_base = "http://localhost:8000/v1"
+        model_name = "mock-qwen"
+
+        def chat(self, messages, temperature=0.0, max_tokens=256):
+            del messages, temperature, max_tokens
+            return {}
+
+    case_root = _case_root("eval_api_unavailable")
+    try:
+        parquet_path = _prepare_index(case_root)
+        output_dir = case_root / "results"
+
+        with pytest.raises(RuntimeError, match="Model API request failed"):
+            run_evaluation(
+                mind2web_data=case_root,
+                index_parquet=parquet_path,
+                client=UnavailableClient(),
+                output_dir=output_dir,
+                history_length=2,
+            )
     finally:
         shutil.rmtree(case_root, ignore_errors=True)

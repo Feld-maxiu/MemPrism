@@ -43,6 +43,18 @@ def _response_text(result: Mapping[str, Any]) -> str:
     return str(choices[0].get("message", {}).get("content", "") or "")
 
 
+def _require_chat_result(result: Mapping[str, Any], client: Any) -> None:
+    choices = result.get("choices", []) if isinstance(result, Mapping) else []
+    if choices:
+        return
+    raise RuntimeError(
+        "Model API request failed: empty response from "
+        f"{getattr(client, 'api_base', '<unknown-api>')} "
+        f"for model {getattr(client, 'model_name', '<unknown-model>')}. "
+        "Please make sure the OpenAI-compatible server is running and reachable."
+    )
+
+
 def _write_jsonl(path: Path, rows: Iterable[Mapping[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as handle:
@@ -104,6 +116,7 @@ def run_evaluation(
         while True:
             prompt = env.build_prompt()
             result = client.chat([{"role": "user", "content": prompt}], temperature=temperature, max_tokens=max_tokens)
+            _require_chat_result(result, client)
             response_text = _response_text(result)
             parsed_action = parse_model_action(response_text)
             next_observation, reward, done, step_info = env.step(parsed_action)
