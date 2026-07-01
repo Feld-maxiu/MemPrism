@@ -13,4 +13,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from agent_system.environments.env_manager import EnvironmentManagerBase, make_envs
+__all__ = ["EnvironmentManagerBase", "make_envs"]
+
+
+def __getattr__(name):
+    if name in __all__:
+        from agent_system.environments.env_manager import EnvironmentManagerBase, make_envs
+
+        mapping = {
+            "EnvironmentManagerBase": EnvironmentManagerBase,
+            "make_envs": make_envs,
+        }
+        return mapping[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
