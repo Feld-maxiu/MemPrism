@@ -103,7 +103,7 @@ def build_chat_token_counter(model_path_or_name: str) -> Callable[[List[Dict[str
 
     tokenizer = AutoTokenizer.from_pretrained(
         model_path_or_name,
-        trust_remote_code=True,
+        local_files_only=True,
     )
 
     def count_tokens(messages: List[Dict[str, Any]]) -> int:
