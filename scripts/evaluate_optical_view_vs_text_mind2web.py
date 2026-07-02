@@ -962,13 +962,22 @@ class VLMModelClient:
         self._url = f"{self.api_base}/chat/completions"
         self._models_url = f"{self.api_base}/models"
 
-    def chat(self, messages: List[Dict[str, Any]], temperature: float = 0.0, max_tokens: int = 256) -> Dict[str, Any]:
-        payload = json.dumps({
+    def chat(
+        self,
+        messages: List[Dict[str, Any]],
+        temperature: float = 0.0,
+        max_tokens: int = 256,
+        stop: List[str] | None = None,
+    ) -> Dict[str, Any]:
+        payload_dict = {
             "model": self.model_name,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
-        }).encode("utf-8")
+        }
+        if stop:
+            payload_dict["stop"] = stop
+        payload = json.dumps(payload_dict).encode("utf-8")
 
         req = urllib.request.Request(
             self._url,

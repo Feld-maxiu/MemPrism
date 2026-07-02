@@ -18,8 +18,19 @@ from typing import Iterable, List, Mapping
 
 
 SOLVER_SYSTEM_PROMPT = (
-    "You are an expert autonomous agent operating in a web environment. "
-    "Given the task and a compact page snapshot, choose the single best next action to progress toward the goal."
+    "You are an intelligent agent in a web browsing environment. "
+    "Your goal is to complete the user's web task step by step.\n\n"
+    "At each step, you will receive a compact interactive page snapshot. "
+    "Each actionable element is identified by a ref like [ref=e12]. "
+    "You must choose actions only from the refs that appear in the current observation.\n\n"
+    "You MUST first reason inside <reasoning> and </reasoning> tags. "
+    "Then output exactly one JSON action inside <action> and </action> tags.\n\n"
+    "Allowed operations:\n"
+    '- CLICK: {\"op\":\"CLICK\",\"ref\":\"e12\"}\n'
+    '- TYPE: {\"op\":\"TYPE\",\"ref\":\"e7\",\"value\":\"text to type\"}\n'
+    '- SELECT: {\"op\":\"SELECT\",\"ref\":\"e9\",\"value\":\"option text\"}\n\n'
+    "Do not invent refs. Do not output multiple actions. "
+    "If the page contains many options, pick the single best next action."
 )
 
 DEFAULT_ACTION_SCHEMA = (
@@ -37,17 +48,22 @@ def _normalize_previous_actions(previous_actions: Iterable[str]) -> str:
 
 
 def format_step_observation(
+    task_description: str,
     current_observation: str,
     previous_actions: Iterable[str],
     action_schema: str = DEFAULT_ACTION_SCHEMA,
+    html_field: str = "",
+    step_idx: int = 0,
 ) -> str:
     return (
-        "Current page snapshot:\n"
+        f"\n\n[Step {int(step_idx)}]\n"
+        f"Current task:\n{str(task_description or '').strip() or 'Unknown task'}\n\n"
+        f"Current page snapshot (source={str(html_field or 'unknown').strip() or 'unknown'}):\n"
         f"{str(current_observation or '').strip()}\n\n"
         "Previous actions:\n"
         f"{_normalize_previous_actions(previous_actions)}\n\n"
         "Action format:\n"
-        f"{str(action_schema or DEFAULT_ACTION_SCHEMA).strip()}"
+        f"{str(action_schema or DEFAULT_ACTION_SCHEMA).strip()}\n"
     ).strip()
 
 
@@ -56,6 +72,8 @@ def build_mind2web_messages(
     current_observation: str,
     previous_actions: Iterable[str],
     action_schema: str = DEFAULT_ACTION_SCHEMA,
+    html_field: str = "",
+    step_idx: int = 0,
 ) -> List[dict[str, str]]:
     return [
         {"role": "system", "content": SOLVER_SYSTEM_PROMPT},
@@ -63,9 +81,12 @@ def build_mind2web_messages(
         {
             "role": "user",
             "content": format_step_observation(
+                task_description=task_description,
                 current_observation=current_observation,
                 previous_actions=previous_actions,
                 action_schema=action_schema,
+                html_field=html_field,
+                step_idx=step_idx,
             ),
         },
     ]

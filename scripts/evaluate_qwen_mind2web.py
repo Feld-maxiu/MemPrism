@@ -31,7 +31,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--start-index", type=int, default=0)
     parser.add_argument("--temperature", type=float, default=0.0)
-    parser.add_argument("--max-tokens", type=int, default=256)
+    parser.add_argument("--max-tokens", type=int, default=4096)
     parser.add_argument("--max-context-length", type=int, default=32768)
     parser.add_argument("--tokenizer-path", default="")
     parser.add_argument("--timeout", type=int, default=120)
@@ -236,7 +236,12 @@ def run_evaluation(
                     split_to_steps[split].append(row)
                     break
 
-            result = client.chat(messages, temperature=temperature, max_tokens=request_max_tokens)
+            result = client.chat(
+                messages,
+                temperature=temperature,
+                max_tokens=request_max_tokens,
+                stop=["</action>"],
+            )
             _require_chat_result(result, client)
             response_text = _response_text(result)
             parsed_action = parse_model_action(response_text)

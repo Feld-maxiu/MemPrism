@@ -102,6 +102,10 @@ class Mind2WebReplayEnv:
         if self.current_task is None or self._current_snapshot is None:
             raise RuntimeError("Environment must be reset before requesting step info")
         step = self.current_steps[self.current_step_idx]
+        step_with_repr = dict(step)
+        if "action_repr" not in step_with_repr:
+            action_reprs = self.current_task.get("action_reprs") or []
+            step_with_repr["action_repr"] = action_reprs[self.current_step_idx] if self.current_step_idx < len(action_reprs) else ""
         return {
             "trajectory_id": str(
                 self.current_task.get("annotation_id")
@@ -129,6 +133,8 @@ class Mind2WebReplayEnv:
             current_observation=self._current_snapshot.snapshot_text,
             previous_actions=self._previous_action_reprs(),
             action_schema=DEFAULT_ACTION_SCHEMA,
+            html_field=self._current_snapshot.html_field_used,
+            step_idx=self.current_step_idx,
         )
 
     def build_prompt(self) -> str:
@@ -141,55 +147,55 @@ class Mind2WebReplayEnv:
             raise RuntimeError("Environment must be reset before stepping")
 
         parsed_action = parse_model_action(action) if isinstance(action, str) else _normalize_action_dict(action)
-        step = self.current_steps[self.current_step_idx]
+        step = dict(self.current_steps[self.current_step_idx])
+        action_reprs = self.current_task.get("action_reprs") or []
+        step["action_repr"] = action_reprs[self.current_step_idx] if self.current_step_idx < len(action_reprs) else ""
         gold_action = _gold_action(step)
-        ref_map = {element.ref: element.backend_node_id for element in (self._current_snapshot.elements if self._current_snapshot else [])}
+        snapshot = self._current_snapshot
+        expected_refs, match_mode = _expected_refs_for_step(gold_action, snapshot) if snapshot is not None else (set(), "none")
 
         parse_failed = parsed_action is None
-        invalid_ref = bool(parsed_action and parsed_action["ref"] not in ref_map)
+        invalid_ref = bool(parsed_action and snapshot and parsed_action["ref"] not in {element.ref for element in snapshot.elements})
         op_match = bool(parsed_action and parsed_action["op"] == gold_action["op"])
-        ref_match = bool(parsed_action and ref_map.get(parsed_action["ref"]) in set(gold_action["positive_backend_node_ids"]))
+        ref_match = bool(parsed_action and parsed_action["ref"] in expected_refs)
         value_match = True
         if gold_action["op"] in {"TYPE", "SELECT"}:
-            value_match = bool(parsed_action and parsed_action.get("value") == gold_action.get("value"))
+            gold_value = _normalize_text(gold_action.get("value"))
+            pred_value = _normalize_text(parsed_action.get("value")) if parsed_action else None
+            value_match = pred_value == gold_value
 
         is_correct = bool(parsed_action and op_match and ref_match and value_match)
         evaluated_step_idx = self.current_step_idx
-
         if is_correct:
             self.correct_steps += 1
-            self.current_step_idx += 1
-            if self.current_step_idx >= len(self.current_steps):
-                self._done = True
-                return "", 1.0, True, self._build_step_info(
-                    parsed_action,
-                    gold_action,
-                    evaluated_step_idx,
-                    parse_failed=False,
-                    invalid_ref=False,
-                    is_correct=True,
-                    won=True,
-                )
-            next_observation, _ = self._build_current_observation()
-            return next_observation, 1.0, False, self._build_step_info(
+
+        self.current_step_idx += 1
+        done = self.current_step_idx >= len(self.current_steps)
+        self._done = done
+        won = done and self.correct_steps == len(self.current_steps)
+
+        if done:
+            return "", (1.0 if is_correct else 0.0), True, self._build_step_info(
                 parsed_action,
                 gold_action,
                 evaluated_step_idx,
-                parse_failed=False,
-                invalid_ref=False,
-                is_correct=True,
-                won=False,
+                parse_failed=parse_failed,
+                invalid_ref=invalid_ref,
+                is_correct=is_correct,
+                won=won,
+                match_mode=match_mode,
             )
 
-        self._done = True
-        return "", 0.0, True, self._build_step_info(
+        next_observation, _ = self._build_current_observation()
+        return next_observation, (1.0 if is_correct else 0.0), False, self._build_step_info(
             parsed_action,
             gold_action,
             evaluated_step_idx,
             parse_failed=parse_failed,
             invalid_ref=invalid_ref,
-            is_correct=False,
+            is_correct=is_correct,
             won=False,
+            match_mode=match_mode,
         )
 
     def _build_current_observation(self):
@@ -215,6 +221,7 @@ class Mind2WebReplayEnv:
         invalid_ref: bool,
         is_correct: bool,
         won: bool,
+        match_mode: str = "none",
     ) -> Dict[str, Any]:
         total_steps = len(self.current_steps)
         return {
@@ -227,6 +234,7 @@ class Mind2WebReplayEnv:
             "invalid_ref": invalid_ref,
             "is_correct": is_correct,
             "won": won,
+            "match_mode": match_mode,
             "num_correct_steps": self.correct_steps,
             "total_steps": total_steps,
             "action_accuracy": self.correct_steps / total_steps if total_steps else 0.0,
