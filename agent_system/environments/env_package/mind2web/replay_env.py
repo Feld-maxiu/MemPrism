@@ -8,7 +8,11 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from agent_system.environments.env_package.mind2web.data import load_task_from_metadata
 from agent_system.environments.env_package.mind2web.snapshot import CompactSnapshot, build_openclaw_style_snapshot
-from agent_system.environments.prompts.mind2web import build_mind2web_prompt
+from agent_system.environments.prompts.mind2web import (
+    DEFAULT_ACTION_SCHEMA,
+    build_mind2web_messages,
+    flatten_mind2web_messages,
+)
 
 
 VALID_OPS = {"CLICK", "TYPE", "SELECT"}
@@ -78,7 +82,6 @@ class Mind2WebReplayEnv:
         self.current_steps: List[Mapping[str, Any]] = []
         self.current_step_idx = 0
         self.correct_steps = 0
-        self.history: List[Dict[str, Any]] = []
         self._current_snapshot: Optional[CompactSnapshot] = None
         self._done = False
 
@@ -88,7 +91,6 @@ class Mind2WebReplayEnv:
         self.current_steps = list(self.current_task.get("actions") or [])
         self.current_step_idx = 0
         self.correct_steps = 0
-        self.history = []
         self._done = False
         observation, info = self._build_current_observation()
         return observation, info
@@ -96,20 +98,41 @@ class Mind2WebReplayEnv:
     def close(self) -> None:
         self._done = True
 
-    def build_prompt(self) -> str:
+    def current_info(self) -> Dict[str, Any]:
         if self.current_task is None or self._current_snapshot is None:
-            raise RuntimeError("Environment must be reset before building a prompt")
-        history_text = self._format_history()
-        include_history = bool(history_text)
-        return build_mind2web_prompt(
+            raise RuntimeError("Environment must be reset before requesting step info")
+        step = self.current_steps[self.current_step_idx]
+        return {
+            "trajectory_id": str(
+                self.current_task.get("annotation_id")
+                or self.index_records[self.current_index].get("id")
+                or f"episode-{self.current_index}"
+            ),
+            "split": str(self.index_records[self.current_index]["metadata"].get("split") or ""),
+            "step_idx": self.current_step_idx,
+            "gold_action": _gold_action(step),
+            "snapshot": self._current_snapshot,
+            "snapshot_dict": {
+                "snapshot_text": self._current_snapshot.snapshot_text,
+                "html_field_used": self._current_snapshot.html_field_used,
+                "used_raw_fallback": self._current_snapshot.used_raw_fallback,
+                "elements": [asdict(element) for element in self._current_snapshot.elements],
+            },
+            "prompt": self.build_prompt(),
+        }
+
+    def build_messages(self) -> List[Dict[str, str]]:
+        if self.current_task is None or self._current_snapshot is None:
+            raise RuntimeError("Environment must be reset before building messages")
+        return build_mind2web_messages(
             task_description=str(self.current_task.get("confirmed_task") or ""),
             current_observation=self._current_snapshot.snapshot_text,
-            action_history=history_text,
-            step_count=len(self.history),
-            history_length=min(len(self.history), self.history_length),
-            current_step=self.current_step_idx + 1,
-            include_history=include_history,
+            previous_actions=self._previous_action_reprs(),
+            action_schema=DEFAULT_ACTION_SCHEMA,
         )
+
+    def build_prompt(self) -> str:
+        return flatten_mind2web_messages(self.build_messages())
 
     def step(self, action: Optional[Mapping[str, Any] | str]):
         if self._done:
@@ -135,11 +158,6 @@ class Mind2WebReplayEnv:
 
         if is_correct:
             self.correct_steps += 1
-            self.history.append(
-                {
-                    "action": dict(parsed_action),
-                }
-            )
             self.current_step_idx += 1
             if self.current_step_idx >= len(self.current_steps):
                 self._done = True
@@ -178,31 +196,15 @@ class Mind2WebReplayEnv:
         step = self.current_steps[self.current_step_idx]
         snapshot = build_openclaw_style_snapshot(step)
         self._current_snapshot = snapshot
-        info = {
-            "trajectory_id": str(self.current_task.get("annotation_id") or self.index_records[self.current_index].get("id") or f"episode-{self.current_index}"),
-            "split": str(self.index_records[self.current_index]["metadata"].get("split") or ""),
-            "step_idx": self.current_step_idx,
-            "gold_action": _gold_action(step),
-            "snapshot": snapshot,
-            "snapshot_dict": {
-                "snapshot_text": snapshot.snapshot_text,
-                "html_field_used": snapshot.html_field_used,
-                "used_raw_fallback": snapshot.used_raw_fallback,
-                "elements": [asdict(element) for element in snapshot.elements],
-            },
-            "prompt": self.build_prompt(),
-        }
-        return snapshot.snapshot_text, info
+        return snapshot.snapshot_text, self.current_info()
 
-    def _format_history(self) -> str:
-        if not self.history or self.history_length <= 0:
-            return ""
-        recent = self.history[-self.history_length :]
-        start_index = len(self.history) - len(recent) + 1
-        chunks = []
-        for idx, entry in enumerate(recent, start=start_index):
-            chunks.append(f"Step {idx}: {json.dumps(entry['action'], ensure_ascii=False)}")
-        return "\n\n".join(chunks)
+    def _previous_action_reprs(self) -> List[str]:
+        if self.current_task is None or self.current_step_idx <= 0:
+            return []
+        action_reprs = self.current_task.get("action_reprs") or []
+        if not isinstance(action_reprs, list):
+            return []
+        return [str(item).strip() for item in action_reprs[: self.current_step_idx] if str(item).strip()]
 
     def _build_step_info(
         self,

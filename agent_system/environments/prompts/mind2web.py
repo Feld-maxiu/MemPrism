@@ -12,56 +12,74 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-MIND2WEB_TEMPLATE_NO_HIS = """
-You are an expert autonomous agent operating in an offline replay web environment.
-Your task is to: {task_description}. Your current compact page snapshot is:
-{current_observation}
+from __future__ import annotations
 
-You must choose exactly one action using this JSON schema:
-{{"op":"CLICK|TYPE|SELECT","ref":"eN","value":null|string}}
-
-The `ref` must be one of the handles shown in the compact page snapshot.
-Put all reasoning inside <think>...</think>.
-Put the final JSON action inside <action>...</action>.
-"""
-
-MIND2WEB_TEMPLATE = """
-You are an expert autonomous agent operating in an offline replay web environment.
-Your task is to: {task_description}. Prior to this step, you have already taken {step_count}
-step(s). Below are the most recent {history_length} actions you took:
-{action_history}
-
-You are now at step {current_step} and your current compact page snapshot is:
-{current_observation}
-
-You must choose exactly one action using this JSON schema:
-{{"op":"CLICK|TYPE|SELECT","ref":"eN","value":null|string}}
-
-The `ref` must be one of the handles shown in the compact page snapshot.
-Put all reasoning inside <think>...</think>.
-Put the final JSON action inside <action>...</action>.
-"""
+from typing import Iterable, List, Mapping
 
 
-def build_mind2web_prompt(
+SOLVER_SYSTEM_PROMPT = (
+    "You are an expert autonomous agent operating in a web environment. "
+    "Given the task and a compact page snapshot, choose the single best next action to progress toward the goal."
+)
+
+DEFAULT_ACTION_SCHEMA = (
+    '{"op":"CLICK","ref":"e12","value":null}\n'
+    '{"op":"TYPE","ref":"e7","value":"text to type"}\n'
+    '{"op":"SELECT","ref":"e9","value":"option text"}'
+)
+
+
+def _normalize_previous_actions(previous_actions: Iterable[str]) -> str:
+    items = [str(item).strip() for item in previous_actions if str(item).strip()]
+    if not items:
+        return "(none)"
+    return "\n".join(items)
+
+
+def format_step_observation(
+    current_observation: str,
+    previous_actions: Iterable[str],
+    action_schema: str = DEFAULT_ACTION_SCHEMA,
+) -> str:
+    return (
+        "Current page snapshot:\n"
+        f"{str(current_observation or '').strip()}\n\n"
+        "Previous actions:\n"
+        f"{_normalize_previous_actions(previous_actions)}\n\n"
+        "Action format:\n"
+        f"{str(action_schema or DEFAULT_ACTION_SCHEMA).strip()}"
+    ).strip()
+
+
+def build_mind2web_messages(
     task_description: str,
     current_observation: str,
-    action_history: str = "",
-    step_count: int = 0,
-    history_length: int = 0,
-    current_step: int = 1,
-    include_history: bool = False,
-) -> str:
-    if include_history:
-        return MIND2WEB_TEMPLATE.format(
-            task_description=task_description,
-            step_count=step_count,
-            history_length=history_length,
-            action_history=action_history,
-            current_step=current_step,
-            current_observation=current_observation,
-        ).strip()
-    return MIND2WEB_TEMPLATE_NO_HIS.format(
-        task_description=task_description,
-        current_observation=current_observation,
-    ).strip()
+    previous_actions: Iterable[str],
+    action_schema: str = DEFAULT_ACTION_SCHEMA,
+) -> List[dict[str, str]]:
+    return [
+        {"role": "system", "content": SOLVER_SYSTEM_PROMPT},
+        {"role": "user", "content": f"Your task is to: {str(task_description or '').strip()}"},
+        {
+            "role": "user",
+            "content": format_step_observation(
+                current_observation=current_observation,
+                previous_actions=previous_actions,
+                action_schema=action_schema,
+            ),
+        },
+    ]
+
+
+def flatten_mind2web_messages(messages: Iterable[Mapping[str, str]]) -> str:
+    chunks = []
+    for message in messages:
+        role = str(message.get("role") or "").strip()
+        content = str(message.get("content") or "").strip()
+        if not content:
+            continue
+        if role:
+            chunks.append(f"[{role}]\n{content}")
+        else:
+            chunks.append(content)
+    return "\n\n".join(chunks).strip()

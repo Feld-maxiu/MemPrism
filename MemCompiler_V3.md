@@ -14,7 +14,7 @@
 
 一旦表示被允许随任务动态变化,所采用的介质便需要与"动态显化关系结构"这一目标协同设计。我们认为光学介质对此具有独特价值,但其价值并非继承自既有 optical memory 工作,而是源于所需呈现关系的本质:时序条带的事件排布、动作分组的层级卡片、实体状态的序列对齐、依赖链的锚点回溯,都是显式的**二维空间关系**。文本介质必须把这些空间关系线性化为 token 序列,每一组关系都需要额外的引导性措辞方可被重建,既消耗 token 预算,亦令局部强调与全局布局变得脆弱。光学介质则能以空间邻近性直接承载这些关系,允许 VLM 在视觉层面一次性捕获。由此,光学不是可有可无的工程选项,而是承载任务条件下多种关系视图的自然载体——这正是我们在方法层面坚持以光学视图作为 $\pi_{\text{task}}$ 消费表示的理由。
 
-我们将上述主张实例化为 **MemCompiler**,一个面向长时程智能体的任务条件光学视图编译框架。MemCompiler 在形式上定义一个离散的视图动作空间 $\mathcal{T} \times \mathcal{S} \times \mathcal{G}$,三个轴分别刻画视图类型(时间轨迹、动作效果、实体状态、依赖链)、历史范围与编译粒度。每一决策步,**视图规划器 (view planner)** 以当前 observation 与任务目标为条件预测视图动作,**视图编译器 (view compiler)** 继而将选定的事件子集渲染为一张布局保留的光学视图,由冻结的视觉语言模型作为下游任务策略直接消费。视图规划器的训练不更新 target VLM,也不进行完整 PPO rollout;它先以 action-conditioned view teacher 的 144 类软标签进行蒸馏,再以 target-VLM-aware 的单步候选验证构造 DPO 偏好对进行精调。
+我们将上述主张实例化为 **MemCompiler**,一个面向长时程智能体的任务条件光学视图编译框架。MemCompiler 在形式上定义一个离散的视图动作空间 $\mathcal{T} \times \mathcal{S} \times \mathcal{G}$,三个轴分别刻画视图类型(时间轨迹、动作效果、实体状态、依赖链)、历史范围与编译粒度。每一决策步,**视图规划器 (view planner)** 以当前 observation 与任务目标为条件预测视图动作,**视图编译器 (view compiler)** 继而将选定的事件子集渲染为一张布局保留的光学视图,由冻结的视觉语言模型作为下游任务策略直接消费。视图规划器的训练始终不更新 target VLM;它先以 action-conditioned view teacher 的 144 类软标签进行蒸馏得到 D1 初始化,随后在冻结 task policy、view compiler 与 event extractor 的前提下,仅对轻量 planner 执行稀疏奖励的 grouped on-policy GRPO 精调。
 
 两项设计选择使 MemCompiler 明确有别于既有 memory 工作。其一,被适配的对象是施加于历史之上的**关系结构**,而非检索条目的子集,亦非单一介质下的固定布局。即便检索输出完全一致,不同视图仍会暴露不同的关系,从而诱发不同的 policy 行为;实验中我们将通过"固定证据子集、变化视图类型"的受控对比直接验证这一性质。其二,视图先由结构化抽取器固化关系结构,再由神经精修模块负责局部优化,最终统一渲染为光学布局;此一流程使视图类型之间的差异必然呈现于结构与视觉两个层面,而不至退化为措辞的变体或同一图像的不同标题。
 
@@ -217,37 +217,7 @@ $$
 
 其中稀疏 top-k 输出会被展开为 144 维向量。教师 rationale 仅保存到日志中,不喂给 planner。每个样本保存 $(z_t, q_T)$、teacher top actions 以及 logging-only rationales。
 
-**Step C: target-VLM-aware candidate verification**。为了确认教师或 planner 候选是否真的有助于冻结 target VLM 输出 reference next action,我们进行单步候选验证,不做完整 rollout。对每个状态构造 $K=12$ 个 candidate view actions:teacher top-3、当前蒸馏 planner top-3、围绕 anchor 的三种轴扰动(change $\tau$, change $\sigma$, change $\gamma$)以及三个分层随机动作。若去重后不足 12,继续从完整 144 动作空间中按 view type 分层随机补齐。
-
-对每个候选 $a^{\text{view}}$ 编译光学视图
-
-$$
-V = \mathcal{C}_{\text{opt}}(\mathcal{E}_{\le t}, a^{\text{view}}),
-$$
-
-再由冻结 target VLM 进行单步动作预测
-
-$$
-\hat{a}^{\text{env}} = \pi_{\text{task}}(o_t, g, V).
-$$
-
-预测结果被解析为 canonical action,并与 $a_t^{\text{ref}}$ 比较得到 action match rate,记为 $\mathrm{AMR} \in [0,1]$。AMR 按以下层级规则计算,区分值固定为 0.25:
-
-- **type 匹配,args 全匹配**:1.00
-- **type 匹配,args 部分匹配**:0.75
-- **type 匹配,args 不匹配**:0.50
-- **type 不匹配,但 args 有重叠**:0.25
-- **type 不匹配,args 也无重叠**:0.00
-
-候选最终分数为
-
-$$
-S(a^{\text{view}}) = \mathrm{AMR}(a^{\text{view}}) - \lambda_c\,\mathrm{Cost}_{\text{norm}}(V).
-$$
-
-这里的 $\mathrm{Cost}_{\text{norm}}$ 使用高保真成本,优先由光学编译器的视觉 token estimator 给出;由于 Step C 只评估 $K=12$ 个候选,这一成本可以比 D1 更精细。构造 DPO pair 时,偏好判定仅以 AMR 为准:当且仅当 $\mathrm{AMR}(a^+) > \mathrm{AMR}(a^-)$ 时,$a^+$ 方可作为 preferred。positive 先从达到阈值($\mathrm{AMR} \ge 0.5$,即 action type 匹配)的候选中按最高 AMR 选择,AMR 相同时则以成本更低者优先。cost 仅用于正样本并列时的 tiebreaker,不参与偏好方向的判定。每个候选保存 view action、来源、AMR、normalized cost、最终分数以及 target VLM 的单步预测动作。
-
-**Step D1: soft distillation**。第一阶段训练 planner 拟合教师软分布,只更新 $\mathrm{Enc}$ 与 $\pi_{\text{view}}$,不更新 target VLM:
+**Step C / D1: soft distillation**。第一阶段训练 planner 拟合教师软分布,只更新 $\mathrm{Enc}$ 与 $\pi_{\text{view}}$,不更新 target VLM:
 
 $$
 \mathcal{L}_{\text{distill}}
@@ -268,57 +238,81 @@ f_{\text{struct}}\big(\tau,\gamma,
 }.
 $$
 
-因此 D1 的成本项是状态相关但低延迟的 144 维向量,而不是高保真视觉 token 估计。之所以仍对 144 个动作形成成本向量,是因为成本正则采用 categorical policy 下的可微期望 $\sum_a \pi_\theta(a\mid z_t)\widehat{C}_t(a)$;但这里的 144 项都来自轻量结构统计,不会触发视图编译。高保真视觉 token 成本只在 Step C 的 $K=12$ 候选验证中计算,用于 positive 并列时以 cost 做 tiebreaker。蒸馏完成后冻结一份 planner 作为 DPO reference policy:
+因此 D1 的成本项是状态相关但低延迟的 144 维向量,而不是高保真视觉 token 估计。之所以仍对 144 个动作形成成本向量,是因为成本正则采用 categorical policy 下的可微期望 $\sum_a \pi_\theta(a\mid z_t)\widehat{C}_t(a)$;但这里的 144 项都来自轻量结构统计,不会触发视图编译。蒸馏完成后,我们得到一个可直接评测的 D1 planner checkpoint,并冻结其分布作为后续 on-policy 强化阶段的 reference policy:
 
 $$
-\pi_{\text{ref}} \leftarrow \mathrm{stopgrad}(\pi_{\text{distill}}).
+\pi_{\text{D1}} \leftarrow \mathrm{stopgrad}(\pi_{\text{distill}}).
 $$
 
-**Step D2: DPO pair construction 与训练**。基于 Step C 的候选分数,每个状态最多保存两个 pair:positive vs hard negative,以及 positive vs random negative。positive 先按最高 AMR 选择,AMR 相同则选成本更低者。hard negative 优先来自 teacher、planner 或 axis perturbation 候选;random negative 来自分层随机候选。二者均要求
+**Step D2: sparse grouped on-policy GRPO**。在最终实现中,我们没有继续使用 DPO pair construction,而是从 D1 checkpoint 初始化出发,直接在 ALFWorld train split 上进行稀疏奖励的 on-policy rollout。训练时冻结 target 7B task policy、view compiler 与 event extractor/phi,仅更新 view planner;默认配置训练整个 planner 主体,同时也支持仅训练 action head 或 encoder + head。对于每个采样到的 task group $g$,planner 以 temperature $=1.0$ 从 144 类 categorical policy 中采样视图动作,冻结的 task policy 则以 deterministic decoding 执行环境动作。每条 trajectory 在 episode 结束后只接收终止奖励
 
 $$
-\mathrm{AMR}(a^+) > \mathrm{AMR}(a^-),\qquad
-S(a^+) - S(a^-) \ge m.
+r_i \in \{0, R_s\}, \qquad R_s = 1 \text{ by default},
 $$
 
-DPO 训练使用冻结的 $\pi_{\text{ref}}$,标准损失为
+其中成功取 $R_s$,失败取 0。对同一 task/sample 的多条 trajectories 做 group-wise reward normalization,得到
 
 $$
-\delta =
-\big(\log \pi_\theta(a^+ \mid z_t)-\log \pi_{\text{ref}}(a^+ \mid z_t)\big)
+A_i = \frac{r_i - \bar r_g}{s_g + \varepsilon},
+\qquad
+\bar r_g = \frac{1}{|g|}\sum_{j \in g} r_j,
+\qquad
+s_g = \mathrm{Std}\{r_j : j \in g\}.
+$$
+
+若某个 group 内 reward 全相同,则置 $A_i = 0$,此时该组仅通过 KL 与 entropy 项提供稳定化梯度。每条 trajectory 内所有 planner 决策步共享同一个 terminal advantage。记 rollout 时的行为策略为 $\pi_{\text{old}}$,当前待更新策略为 $\pi_\theta$,则每个采样动作的概率比为
+
+$$
+\rho_{i,t}
+=
+\exp\Big(
+\log \pi_\theta(a_{i,t}\mid z_{i,t})
 -
-\big(\log \pi_\theta(a^- \mid z_t)-\log \pi_{\text{ref}}(a^- \mid z_t)\big),
+\log \pi_{\text{old}}(a_{i,t}\mid z_{i,t})
+\Big).
 $$
 
-$$
-\mathcal{L}_{\text{DPO}} = -\log \sigma(\beta \delta).
-$$
-
-为防止 planner 远离蒸馏策略,训练时加入小权重锚定项
+我们采用 PPO-style clipped surrogate 更新 sampled view action 的 log-probability,并加入相对于 D1 reference policy 的 full categorical KL 与 entropy bonus:
 
 $$
-\mathcal{L}_{\text{total}}
-= \mathcal{L}_{\text{DPO}}
-+ \alpha\,\mathrm{KL}\big(\pi_{\text{ref}}(\cdot \mid z_t)\ \|\ \pi_\theta(\cdot \mid z_t)\big).
+\mathcal{L}_{\text{GRPO}}
+=
+- \sum_{i,t}
+\min\Big(
+\rho_{i,t} A_i,\,
+\mathrm{clip}(\rho_{i,t}, 1-\epsilon, 1+\epsilon) A_i
+\Big)
++ \beta_{\text{KL}}
+\sum_{i,t}
+\mathrm{KL}\big(
+\pi_{\text{D1}}(\cdot\mid z_{i,t})
+\;\|\;
+\pi_\theta(\cdot\mid z_{i,t})
+\big)
+- \beta_H
+\sum_{i,t}
+\mathcal{H}\big(\pi_\theta(\cdot\mid z_{i,t})\big).
 $$
 
-该训练范式与既有可训练 memory 方法的差异在于,监督信号作用于**关系结构的选择**(即视图动作),而非作用于检索项集合或 memory 操作序列。target VLM 始终被冻结,训练阶段不执行环境 rollout,也不通过 PPO 直接优化下游任务模型。
+这一目标保留了 D1 蒸馏得到的关系归纳偏置,同时允许 planner 通过完整任务成败的稀疏反馈,学习哪些视图更能帮助冻结的 task VLM 完成整段任务。验证阶段 planner 改用 argmax,task policy 保持 deterministic decoding。实现中我们记录 train/val success、KL to D1、entropy、view action distribution、argmax changed rate、valid action rate、parse failed rate、snapped action rate 等指标;当前 ALFWorld 主配置默认采用 `group_size=16`、`samples_per_iteration=8`、`max_steps=50`、`lr=3e-6`、`clip_eps=0.2`、`kl_coef=0.2`、`entropy_coef=0.003`、`update_epochs=1`、`val_every=5` 与 `val_games=140`。
+
+该训练范式与既有可训练 memory 方法的差异在于,监督与奖励信号始终作用于**关系结构的选择**(即视图动作),而非作用于检索项集合或 memory 操作序列。target VLM 始终被冻结;on-policy rollout 只更新轻量 planner,不回传到 task VLM,也不改写 view compiler 或事件抽取器。
 
 ### 2.7 表示错配误差的形式化
 
-为使引言中提出的三类表示错配误差落至可测量的定义,我们给出如下形式化。记 $a_t^{+} = (\tau_t^{+}, \sigma_t^{+}, \gamma_t^{+})$ 为时刻 $t$ 经 target-VLM-aware candidate verification 选出的 preferred view action。它不是绝对真值视图,而是相对于给定 reference next action、候选集与冻结 target VLM 的单步验证结果。记 $\hat{a}_t = (\hat\tau_t, \hat\sigma_t, \hat\gamma_t)$ 为 $\pi_{\text{view}}$ 的实际预测。
+为使引言中提出的三类表示错配误差落至可测量的定义,我们给出如下形式化。记 $a_t^{\star} = (\tau_t^{\star}, \sigma_t^{\star}, \gamma_t^{\star})$ 为时刻 $t$ 的 teacher top-1 view action,即 $a_t^{\star} = \arg\max_a q_T(a\mid t)$。它不是绝对真值视图,而是相对于给定 reference next action 与 action-conditioned view teacher 的任务条件代理目标。记 $\hat{a}_t = (\hat\tau_t, \hat\sigma_t, \hat\gamma_t)$ 为 $\pi_{\text{view}}$ 的实际预测;在 GRPO 阶段,我们还额外记录其相对于 D1 reference policy 的 KL 与 argmax changed rate,以刻画 on-policy 更新导致的分布漂移。
 
-真实的错配往往同时涉及多个轴。为得到一个可操作的诊断量,我们采用**层级归因协议**,按 $(\tau, \sigma, \gamma)$ 的轴向顺序将每个失败决策点唯一归入其中一类。这是一种便于统计与消融的诊断约定,而非对真实失败"只由单轴导致"的断言。在该约定之下:**视图类型错配**归入 $\hat\tau_t \neq \tau_t^{+}$ 且由此导致 $\pi_{\text{task}}$ 输出错误动作的事件,刻画关系结构层面的误选,典型情形如 $\tau_t^{+} = \textsf{DependencyChain}$ 而 $\hat\tau_t = \textsf{TemporalTrace}$;**范围错误**归入 $\hat\tau_t = \tau_t^{+}$ 但 $\hat\sigma_t \neq \sigma_t^{+}$ 所致的失败,对应"类型选对而历史窗口或过滤器设置不当"的情况;**粒度错误**归入 $\hat\tau_t = \tau_t^{+}$ 且 $\hat\sigma_t = \sigma_t^{+}$、但 $\hat\gamma_t \neq \gamma_t^{+}$ 所致的失败,对应"类型与范围皆对而压缩级别不匹配"的情况。
+真实的错配往往同时涉及多个轴。为得到一个可操作的诊断量,我们采用**层级归因协议**,按 $(\tau, \sigma, \gamma)$ 的轴向顺序将每个失败决策点唯一归入其中一类。这是一种便于统计与消融的诊断约定,而非对真实失败"只由单轴导致"的断言。在该约定之下:**视图类型错配**归入 $\hat\tau_t \neq \tau_t^{\star}$ 且由此导致 $\pi_{\text{task}}$ 输出错误动作的事件,刻画关系结构层面的误选,典型情形如 $\tau_t^{\star} = \textsf{DependencyChain}$ 而 $\hat\tau_t = \textsf{TemporalTrace}$;**范围错误**归入 $\hat\tau_t = \tau_t^{\star}$ 但 $\hat\sigma_t \neq \sigma_t^{\star}$ 所致的失败,对应"类型选对而历史窗口或过滤器设置不当"的情况;**粒度错误**归入 $\hat\tau_t = \tau_t^{\star}$ 且 $\hat\sigma_t = \sigma_t^{\star}$、但 $\hat\gamma_t \neq \gamma_t^{\star}$ 所致的失败,对应"类型与范围皆对而压缩级别不匹配"的情况。
 
 在此归因之上,我们将基准上的表示错配率定义为
 
 $$
-\mathrm{RMR} = \frac{1}{|\mathcal{F}|} \sum_{t \in \mathcal{F}} \mathbb{1}[\hat{a}_t \neq a_t^+],
+\mathrm{RMR} = \frac{1}{|\mathcal{F}|} \sum_{t \in \mathcal{F}} \mathbb{1}[\hat{a}_t \neq a_t^\star],
 $$
 
-其中 $\mathcal{F}$ 是 $\pi_{\text{task}}$ 输出错误动作的决策点集合。RMR 与聚合成功率**互补**:成功率衡量最终任务表现,RMR 则在失败决策点内部诊断表示选择是否与 verified preferred view 一致;两者配合使用,可将"方法整体变好"与"表示选择变好"两类进步加以区分。除 RMR 之外,我们还单独报告三轴各自相对于 teacher top-1 或 verified preferred view 的一致率(view-type accuracy、scope accuracy、granularity accuracy),以支撑更细粒度的消融。
+其中 $\mathcal{F}$ 是 $\pi_{\text{task}}$ 输出错误动作的决策点集合。RMR 与聚合成功率**互补**:成功率衡量最终任务表现,RMR 则在失败决策点内部诊断表示选择是否与 teacher-implied target view 一致;两者配合使用,可将"方法整体变好"与"表示选择变好"两类进步加以区分。除 RMR 之外,我们还单独报告三轴各自相对于 teacher top-1 的一致率(view-type accuracy、scope accuracy、granularity accuracy),并在 GRPO 阶段报告相对于 $\pi_{\text{D1}}$ 的 KL 与 argmax changed rate,以支撑更细粒度的消融。
 
-需要指出的是,$a_t^+$ 的构造同时依赖于 reference next action 的质量、候选集覆盖度、target VLM 解析稳定性与 action matcher 的粒度,因此 RMR 应被理解为**相对于给定参考策略、候选集与验证器的一致性度量**,而非绝对真值。实验中,我们将对 reference policy、候选集规模与 AMR 匹配规则同时作系统的敏感性分析。
+需要指出的是,$a_t^\star$ 的构造同时依赖于 reference next action 的质量、teacher 的覆盖能力与标注稳定性,因此 RMR 应被理解为**相对于给定参考策略与 teacher 标注器的一致性度量**,而非绝对真值。实验中,我们将对 reference policy、teacher 配置与 KL regularization 强度同时作系统的敏感性分析。
 
 ### 2.8 推理流程与复杂度
 

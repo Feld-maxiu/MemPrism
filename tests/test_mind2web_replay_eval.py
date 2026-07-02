@@ -27,6 +27,10 @@ def _make_two_step_task():
         "domain": "travel",
         "subdomain": "www",
         "confirmed_task": "Search for flights to Boston and submit the form",
+        "action_reprs": [
+            'TYPE: Search flights -> "Boston"',
+            'CLICK: Submit',
+        ],
         "actions": [
             {
                 "action_uid": "step-1",
@@ -138,8 +142,8 @@ def test_replay_env_builds_brief_action_only_history():
 
         assert "Observation 1:" not in prompt
         assert 'placeholder="Search flights"' not in prompt
-        assert '"op": "TYPE"' in prompt
-        assert '"value": "Boston"' in prompt
+        assert 'TYPE: Search flights -> "Boston"' in prompt
+        assert '"op": "TYPE"' not in prompt
     finally:
         shutil.rmtree(case_root, ignore_errors=True)
 
@@ -277,5 +281,96 @@ def test_run_evaluation_surfaces_model_api_error_details():
                 output_dir=output_dir,
                 history_length=2,
             )
+    finally:
+        shutil.rmtree(case_root, ignore_errors=True)
+
+
+def test_run_evaluation_stops_before_api_call_when_context_budget_is_exhausted():
+    from scripts.evaluate_qwen_mind2web import run_evaluation
+
+    class NeverCalledClient:
+        api_base = "http://localhost:8000/v1"
+        model_name = "mock-qwen"
+
+        def __init__(self):
+            self.calls = 0
+
+        def chat(self, messages, temperature=0.0, max_tokens=256):
+            del messages, temperature, max_tokens
+            self.calls += 1
+            raise AssertionError("chat() should not be called when context budget is exhausted")
+
+    case_root = _case_root("eval_context_budget_exhausted")
+    try:
+        parquet_path = _prepare_index(case_root)
+        output_dir = case_root / "results"
+        client = NeverCalledClient()
+
+        report = run_evaluation(
+            mind2web_data=case_root,
+            index_parquet=parquet_path,
+            client=client,
+            output_dir=output_dir,
+            history_length=2,
+            max_context_length=128,
+            token_counter=lambda messages: 256,
+        )
+
+        assert client.calls == 0
+        assert report["overall"]["episodes"] == 1
+        assert report["overall"]["success_rate"] == 0.0
+
+        steps = [
+            json.loads(line)
+            for line in (output_dir / "steps.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert len(steps) == 1
+        assert steps[0]["terminated_before_generation"] is True
+        assert steps[0]["termination_reason"] == "context_budget_exhausted"
+        assert steps[0]["input_tokens"] == 256
+        assert steps[0]["remaining_context_budget"] == -128
+    finally:
+        shutil.rmtree(case_root, ignore_errors=True)
+
+
+def test_run_evaluation_caps_generation_tokens_to_remaining_context_budget():
+    from scripts.evaluate_qwen_mind2web import run_evaluation
+
+    class CapturingClient:
+        api_base = "http://localhost:8000/v1"
+        model_name = "mock-qwen"
+
+        def __init__(self):
+            self.max_tokens_seen = []
+            self._responses = [
+                '<action>{"op":"TYPE","ref":"e1","value":"Boston"}</action>',
+                '<action>{"op":"CLICK","ref":"e1","value":null}</action>',
+            ]
+
+        def chat(self, messages, temperature=0.0, max_tokens=256):
+            del messages, temperature
+            self.max_tokens_seen.append(max_tokens)
+            return {"choices": [{"message": {"content": self._responses.pop(0)}}]}
+
+    case_root = _case_root("eval_generation_budget_cap")
+    try:
+        parquet_path = _prepare_index(case_root)
+        output_dir = case_root / "results"
+        client = CapturingClient()
+
+        report = run_evaluation(
+            mind2web_data=case_root,
+            index_parquet=parquet_path,
+            client=client,
+            output_dir=output_dir,
+            history_length=2,
+            max_context_length=12,
+            max_tokens=256,
+            token_counter=lambda messages: 9,
+        )
+
+        assert report["overall"]["success_rate"] == 1.0
+        assert client.max_tokens_seen == [3, 3]
     finally:
         shutil.rmtree(case_root, ignore_errors=True)

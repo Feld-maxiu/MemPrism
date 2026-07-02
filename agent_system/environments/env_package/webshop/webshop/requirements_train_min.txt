@@ -1,0 +1,28 @@
+# Minimal pip dependencies for running WebShop training/evaluation from a
+# MemCompiler-derived environment. This intentionally omits optional or
+# heavyweight extras such as gradio, pytest, requests_mock, and gdown.
+#
+# Non-pip prerequisites still needed from setup.sh:
+# - openjdk=11
+# - the spaCy model: python -m spacy download en_core_web_sm
+#
+# Notes:
+# - torch / transformers / peft are expected to already exist in the base
+#   MemCompiler environment and are not repeated here.
+# - pyserini may still need its own transitive/runtime prerequisites depending
+#   on the host, but keeping it here avoids the much larger full requirements set.
+
+beautifulsoup4==4.11.1
+cleantext==1.1.4
+Flask==2.1.2
+gym==0.24.0
+numpy==1.26.4
+pyserini==0.17.0
+rank_bm25==0.2.2
+requests==2.27.1
+rich==12.4.4
+selenium==4.2.0
+spacy==3.7.2
+thefuzz==0.19.0
+tqdm==4.64.0
+Werkzeug==2.1.0

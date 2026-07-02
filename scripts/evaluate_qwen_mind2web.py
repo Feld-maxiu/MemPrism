@@ -6,7 +6,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 import sys
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -32,6 +32,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--start-index", type=int, default=0)
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--max-tokens", type=int, default=256)
+    parser.add_argument("--max-context-length", type=int, default=32768)
+    parser.add_argument("--tokenizer-path", default="")
     parser.add_argument("--timeout", type=int, default=120)
     return parser.parse_args()
 
@@ -76,6 +78,60 @@ def _write_jsonl(path: Path, rows: Iterable[Mapping[str, Any]]) -> None:
             handle.write(json.dumps(dict(row), ensure_ascii=False) + "\n")
 
 
+def _message_text(message: Mapping[str, Any]) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: List[str] = []
+        for item in content:
+            if not isinstance(item, Mapping):
+                continue
+            if item.get("type") == "text":
+                parts.append(str(item.get("text") or ""))
+        return "\n".join(part for part in parts if part)
+    return str(content or "")
+
+
+def build_chat_token_counter(model_path_or_name: str) -> Callable[[List[Dict[str, Any]]], int]:
+    try:
+        from transformers import AutoTokenizer
+    except ImportError as exc:
+        raise RuntimeError(
+            "Local context gating requires transformers so we can tokenize prompts before sending them."
+        ) from exc
+
+    tokenizer = AutoTokenizer.from_pretrained(
+        model_path_or_name,
+        trust_remote_code=True,
+    )
+
+    def count_tokens(messages: List[Dict[str, Any]]) -> int:
+        if hasattr(tokenizer, "apply_chat_template"):
+            try:
+                text = tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    enable_thinking=False,
+                )
+            except TypeError:
+                text = tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+        else:
+            text = "\n\n".join(_message_text(message) for message in messages if _message_text(message))
+        encoded = tokenizer(text, add_special_tokens=False)
+        input_ids = encoded["input_ids"]
+        if input_ids and isinstance(input_ids[0], list):
+            return len(input_ids[0])
+        return len(input_ids)
+
+    return count_tokens
+
+
 def _aggregate_episode_metrics(episodes: List[Mapping[str, Any]], steps: List[Mapping[str, Any]]) -> Dict[str, Any]:
     episode_count = len(episodes)
     success_rate = sum(1.0 for episode in episodes if episode.get("won")) / episode_count if episode_count else 0.0
@@ -105,6 +161,8 @@ def run_evaluation(
     start_index: int = 0,
     temperature: float = 0.0,
     max_tokens: int = 256,
+    max_context_length: int = 32768,
+    token_counter: Optional[Callable[[List[Dict[str, Any]]], int]] = None,
 ) -> Dict[str, Any]:
     records = load_index_parquet(index_parquet)
     if start_index > 0:
@@ -126,10 +184,59 @@ def run_evaluation(
         trajectory_id = str(info["trajectory_id"])
         split = str(info["split"])
         final_info: Optional[Dict[str, Any]] = None
+        termination_reason: Optional[str] = None
 
         while True:
+            messages = env.build_messages()
             prompt = env.build_prompt()
-            result = client.chat([{"role": "user", "content": prompt}], temperature=temperature, max_tokens=max_tokens)
+            input_tokens = token_counter(messages) if token_counter is not None else None
+            remaining_context_budget = (
+                int(max_context_length) - int(input_tokens) if input_tokens is not None else None
+            )
+            request_max_tokens = max_tokens
+            if remaining_context_budget is not None:
+                request_max_tokens = min(int(max_tokens), int(remaining_context_budget))
+                if remaining_context_budget <= 0 or request_max_tokens <= 0:
+                    termination_reason = "context_budget_exhausted"
+                    current_info = env.current_info()
+                    total_steps = len(env.current_steps)
+                    final_info = {
+                        "trajectory_id": trajectory_id,
+                        "split": split,
+                        "step_idx": current_info["step_idx"],
+                        "predicted_action": None,
+                        "gold_action": current_info["gold_action"],
+                        "parse_failed": False,
+                        "invalid_ref": False,
+                        "is_correct": False,
+                        "won": False,
+                        "num_correct_steps": env.correct_steps,
+                        "total_steps": total_steps,
+                        "action_accuracy": env.correct_steps / total_steps if total_steps else 0.0,
+                    }
+                    row = {
+                        "trajectory_id": trajectory_id,
+                        "split": split,
+                        "step_idx": final_info["step_idx"],
+                        "observation": observation,
+                        "prompt": prompt,
+                        "response_text": "",
+                        "parsed_action": None,
+                        "gold_action": final_info["gold_action"],
+                        "is_correct": False,
+                        "parse_failed": False,
+                        "invalid_ref": False,
+                        "reward": 0.0,
+                        "input_tokens": input_tokens,
+                        "remaining_context_budget": remaining_context_budget,
+                        "terminated_before_generation": True,
+                        "termination_reason": termination_reason,
+                    }
+                    step_rows.append(row)
+                    split_to_steps[split].append(row)
+                    break
+
+            result = client.chat(messages, temperature=temperature, max_tokens=request_max_tokens)
             _require_chat_result(result, client)
             response_text = _response_text(result)
             parsed_action = parse_model_action(response_text)
@@ -148,6 +255,10 @@ def run_evaluation(
                 "parse_failed": step_info["parse_failed"],
                 "invalid_ref": step_info["invalid_ref"],
                 "reward": reward,
+                "input_tokens": input_tokens,
+                "remaining_context_budget": remaining_context_budget,
+                "terminated_before_generation": False,
+                "termination_reason": None,
             }
             step_rows.append(row)
             split_to_steps[split].append(row)
@@ -164,6 +275,8 @@ def run_evaluation(
             "num_correct_steps": int(final_info["num_correct_steps"]) if final_info else 0,
             "total_steps": int(final_info["total_steps"]) if final_info else 0,
             "action_accuracy": float(final_info["action_accuracy"]) if final_info else 0.0,
+            "terminated_before_generation": termination_reason is not None,
+            "termination_reason": termination_reason,
         }
         episode_rows.append(episode_row)
         split_to_episodes[split].append(episode_row)
@@ -186,8 +299,10 @@ def run_evaluation(
 
 def main() -> int:
     args = parse_args()
+    tokenizer_source = args.tokenizer_path or args.model_name
     client = VLMModelClient(api_base=args.api_base, model_name=args.model_name, timeout=args.timeout)
     validate_model_id(client, "main")
+    token_counter = build_chat_token_counter(tokenizer_source)
     report = run_evaluation(
         mind2web_data=args.mind2web_data,
         index_parquet=args.index_parquet,
@@ -198,6 +313,8 @@ def main() -> int:
         start_index=args.start_index,
         temperature=args.temperature,
         max_tokens=args.max_tokens,
+        max_context_length=args.max_context_length,
+        token_counter=token_counter,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
