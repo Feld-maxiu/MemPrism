@@ -88,6 +88,7 @@ EVAL_ARGS=(
     --index-parquet "${INDEX_PARQUET_PATH}"
     --api-base "http://localhost:${POLICY_PORT}/v1"
     --model-name "${SERVED_MODEL_NAME}"
+    --tokenizer-path "${POLICY_MODEL}"
     --output-dir "${OUTPUT_DIR_PATH}"
     --history-length "${HISTORY_LENGTH}"
     --start-index "${START_INDEX}"
