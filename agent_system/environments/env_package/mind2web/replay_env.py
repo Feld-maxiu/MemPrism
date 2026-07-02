@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
@@ -16,6 +17,16 @@ from agent_system.environments.prompts.mind2web import (
 
 
 VALID_OPS = {"CLICK", "TYPE", "SELECT"}
+ROLE_EQUIVALENTS = {
+    "searchbox": {"textbox", "searchbox"},
+    "textbox": {"textbox", "searchbox"},
+    "combobox": {"combobox", "listbox", "option"},
+    "link": {"link"},
+    "button": {"button"},
+    "checkbox": {"checkbox"},
+    "radio": {"radio"},
+    "option": {"option", "combobox"},
+}
 
 
 def _normalize_text(value: Any) -> Optional[str]:
@@ -59,6 +70,7 @@ def parse_model_action(text: str) -> Optional[Dict[str, Any]]:
 
 def _gold_action(step: Mapping[str, Any]) -> Dict[str, Any]:
     operation = step.get("operation") or {}
+    action_repr = str(step.get("action_repr") or "").strip()
     return {
         "op": str(operation.get("op") or "CLICK").strip().upper(),
         "value": _normalize_text(operation.get("value")),
@@ -69,7 +81,70 @@ def _gold_action(step: Mapping[str, Any]) -> Dict[str, Any]:
                 if str(candidate.get("backend_node_id") or "").strip()
             }
         ),
+        "action_repr": action_repr,
     }
+
+
+def _parse_action_repr(action_repr: str) -> Dict[str, str]:
+    raw = " ".join(str(action_repr or "").split())
+    if not raw:
+        return {"role": "", "target_text": "", "op": "", "value": ""}
+    match = re.match(
+        r"^\[(?P<role>[^\]]*)\]\s*(?P<target>.*?)\s*->\s*(?P<op>CLICK|TYPE|SELECT|HOVER|ENTER)(?:\s*:\s*(?P<value>.*))?$",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        return {"role": "", "target_text": raw, "op": "", "value": ""}
+    return {
+        "role": str(match.group("role") or "").strip().lower(),
+        "target_text": str(match.group("target") or "").strip(" ."),
+        "op": str(match.group("op") or "").strip().upper(),
+        "value": _normalize_text(match.group("value")) or "",
+    }
+
+
+def _role_matches(expected_role: str, actual_role: str) -> bool:
+    expected_role = str(expected_role or "").strip().lower()
+    actual_role = str(actual_role or "").strip().lower()
+    if not expected_role:
+        return True
+    if expected_role == actual_role:
+        return True
+    return actual_role in ROLE_EQUIVALENTS.get(expected_role, {expected_role})
+
+
+def _text_matches(expected_text: str, actual_text: str) -> bool:
+    expected_text = str(_normalize_text(expected_text) or "").lower()
+    actual_text = str(_normalize_text(actual_text) or "").lower()
+    if not expected_text:
+        return True
+    if expected_text in actual_text or actual_text in expected_text:
+        return True
+    return SequenceMatcher(None, expected_text, actual_text).ratio() >= 0.72
+
+
+def _expected_refs_for_step(gold_action: Mapping[str, Any], snapshot: CompactSnapshot) -> tuple[set[str], str]:
+    positive_backend_node_ids = set(gold_action.get("positive_backend_node_ids") or [])
+    if positive_backend_node_ids:
+        return (
+            {
+                element.ref
+                for element in snapshot.elements
+                if str(element.backend_node_id or "").strip() in positive_backend_node_ids
+            },
+            "pos_candidates",
+        )
+    expected_repr = _parse_action_repr(str(gold_action.get("action_repr") or ""))
+    return (
+        {
+            element.ref
+            for element in snapshot.elements
+            if _role_matches(expected_repr.get("role", ""), element.role)
+            and _text_matches(expected_repr.get("target_text", ""), element.search_text)
+        },
+        "action_repr_fuzzy",
+    )
 
 
 class Mind2WebReplayEnv:
@@ -114,7 +189,7 @@ class Mind2WebReplayEnv:
             ),
             "split": str(self.index_records[self.current_index]["metadata"].get("split") or ""),
             "step_idx": self.current_step_idx,
-            "gold_action": _gold_action(step),
+            "gold_action": _gold_action(step_with_repr),
             "snapshot": self._current_snapshot,
             "snapshot_dict": {
                 "snapshot_text": self._current_snapshot.snapshot_text,
