@@ -9,7 +9,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Convert Mind2Web JSON splits into MemCompiler reference trajectory JSONL.",
+        description="Convert offline Mind2Web JSON splits into MemCompiler reference trajectory JSONL.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--mind2web-data", type=Path, required=True, help="Mind2Web dataset root directory.")
@@ -239,6 +239,7 @@ def convert_task(task: Mapping[str, Any], split: str, include_raw_html: bool, ma
                     "human_action_repr": human_action_repr,
                     "backend_node_id": target.get("backend_node_id"),
                     "operation": step.get("operation"),
+                    "reference_source": "offline_gold_action",
                 },
             }
         )
@@ -258,7 +259,7 @@ def convert_task(task: Mapping[str, Any], split: str, include_raw_html: bool, ma
         "done": True,
         "metadata": {
             "num_steps": len(steps),
-            "source": "Mind2Web human trajectory",
+            "source": "Mind2Web offline human trajectory",
         },
     }
 

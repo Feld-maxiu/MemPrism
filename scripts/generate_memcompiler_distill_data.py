@@ -88,6 +88,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--window-summary-channel", choices=["legacy", "action_frequency"], default="legacy")
     parser.add_argument("--prefer-existing-reference", action="store_true")
     parser.add_argument("--use-trajectory-actions-as-reference", action="store_true")
+    parser.add_argument(
+        "--offline-reference-only",
+        "--require-existing-reference",
+        dest="offline_reference_only",
+        action="store_true",
+        help="Require reference_next_action to already exist on every decision; never call the reference policy fallback.",
+    )
     parser.add_argument("--keep-text", action="store_true", help="Keep observation/goal/event text in the .pt records.")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--save-every", type=int, default=25)
@@ -542,6 +549,12 @@ def build_distill_record(
     goal = decision.get("goal", "")
 
     reference = decision.get("reference_next_action")
+    if reference is None and getattr(args, "offline_reference_only", False):
+        raise ValueError(
+            "offline-reference-only requires reference_next_action for every decision "
+            f"(sample_id={decision.get('sample_id')!r}, trajectory_id={decision.get('trajectory_id')!r}, step_idx={decision.get('step_idx')!r})"
+        )
+
     if reference is None or not args.prefer_existing_reference:
         if reference is None:
             reference = call_reference_policy(client, observation, goal, event_text, args)

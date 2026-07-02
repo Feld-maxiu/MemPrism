@@ -56,6 +56,13 @@ OLD_TO_NEW_MAP = [
 ]
 
 
+def _first_present(mapping: Dict[str, Any], keys: Sequence[str], default: Any = "") -> Any:
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return default
+
+
 def _build_text_encoder() -> Any:
     from sentence_transformers import SentenceTransformer
 
@@ -78,11 +85,11 @@ def load_reference_policies(jsonl_paths: Sequence[Path]) -> Dict[Tuple[str, int]
                     continue
                 traj = json.loads(line)
                 tid = traj["trajectory_id"]
-                goal_text = traj.get("goal", "")
+                goal_text = _first_present(traj, ("goal", "task_goal", "instruction", "task"), "")
                 for step_idx, step in enumerate(traj.get("steps", [])):
-                    obs_text = step.get("observation", "")
-                    action_text = step.get("action", "")
-                    result_text = step.get("result", "")
+                    obs_text = _first_present(step, ("observation", "o_t", "obs", "state"), "")
+                    action_text = _first_present(step, ("action", "a_t", "env_action"), "")
+                    result_text = _first_present(step, ("result", "y_t", "feedback", "outcome", "next_observation"), "")
                     key = (tid, step_idx)
                     lookup[key] = {
                         "observation": obs_text,

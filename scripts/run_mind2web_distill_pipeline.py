@@ -11,7 +11,7 @@ from typing import List
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Prepare Mind2Web reference trajectories and run Step B view-teacher distillation.",
+        description="Prepare offline Mind2Web trajectories, run Step B teacher labeling, and preprocess planner training data.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--mind2web-data", type=Path, required=True)
@@ -21,18 +21,25 @@ def parse_args() -> argparse.Namespace:
         default=["train"],
         choices=["train", "test_task", "test_website", "test_domain"],
     )
-    parser.add_argument("--step", choices=["prepare", "B", "prepare+B"], default="prepare+B")
+    parser.add_argument(
+        "--step",
+        choices=["prepare", "B", "preprocess", "prepare+B", "B+preprocess", "prepare+B+preprocess"],
+        default="prepare+B",
+    )
     parser.add_argument("--trajectory-out", type=Path, default=Path("data/memcompiler/reference_policy_mind2web.jsonl"))
     parser.add_argument("--distill-out", type=Path, default=Path("data/memcompiler/mind2web_distill_records.pt"))
     parser.add_argument("--distill-jsonl", type=Path, default=Path("logs/memcompiler/mind2web_distill_records.jsonl"))
+    parser.add_argument("--preprocessed-output-dir", type=Path, default=Path("data/memcompiler/preprocessed"))
+    parser.add_argument("--preprocess-prefix", default="mind2web")
+    parser.add_argument("--preprocess-dataset-name", default="mind2web")
+    parser.add_argument("--teacher-preset", choices=["deepseek", "openai"], default="deepseek")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--start-index", type=int, default=0)
     parser.add_argument("--max-steps-per-task", type=int, default=None)
     parser.add_argument("--include-raw-html", action="store_true")
-    parser.add_argument("--model", default=os.environ.get("OPENAI_MODEL", "gpt-5.4"))
-    parser.add_argument("--base-url", default=os.environ.get("OPENAI_BASE_URL"))
-    parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
-    parser.add_argument("--temperature", type=float, default=0.2)
+    parser.add_argument("--model", default=None)
+    parser.add_argument("--base-url", default=None)
+    parser.add_argument("--api-key-env", default=None)
     parser.add_argument("--teacher-temperature", type=float, default=0.0)
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--max-retries", type=int, default=4)
@@ -59,8 +66,9 @@ def run_command(command: List[str], title: str) -> None:
 
 def main() -> int:
     args = parse_args()
+    selected_steps = set(args.step.split("+"))
 
-    if args.step in {"prepare", "prepare+B"}:
+    if "prepare" in selected_steps:
         prepare_cmd = [
             sys.executable,
             "scripts/prepare_mind2web_reference_trajectories.py",
@@ -76,24 +84,20 @@ def main() -> int:
         prepare_cmd += optional_arg("--max-steps-per-task", args.max_steps_per_task)
         if args.include_raw_html:
             prepare_cmd.append("--include-raw-html")
-        run_command(prepare_cmd, "Prepare Mind2Web human trajectories as MemCompiler reference JSONL")
+        run_command(prepare_cmd, "Prepare Mind2Web offline human trajectories as MemCompiler reference JSONL")
 
-    if args.step in {"B", "prepare+B"}:
+    if "B" in selected_steps:
         distill_cmd = [
             sys.executable,
-            "scripts/generate_memcompiler_distill_data.py",
+            "scripts/generate_mind2web_teacher_actions.py",
             "--input",
             str(args.trajectory_out),
             "--output",
             str(args.distill_out),
             "--output-jsonl",
             str(args.distill_jsonl),
-            "--model",
-            args.model,
-            "--api-key-env",
-            args.api_key_env,
-            "--temperature",
-            str(args.temperature),
+            "--preset",
+            args.teacher_preset,
             "--teacher-temperature",
             str(args.teacher_temperature),
             "--timeout",
@@ -110,18 +114,37 @@ def main() -> int:
             args.target_vlm_spec,
             "--decision-stride",
             str(args.decision_stride),
-            "--use-trajectory-actions-as-reference",
-            "--prefer-existing-reference",
+            "--offline-reference-only",
             "--save-every",
             str(args.save_every),
         ]
+        distill_cmd += optional_arg("--model", args.model)
         distill_cmd += optional_arg("--base-url", args.base_url)
+        distill_cmd += optional_arg("--api-key-env", args.api_key_env)
         distill_cmd += optional_arg("--limit", args.limit)
         if args.resume:
             distill_cmd.append("--resume")
         if args.mock:
             distill_cmd.append("--mock")
-        run_command(distill_cmd, "Step B: action-conditioned minimum-sufficient view teacher on Mind2Web")
+        run_command(distill_cmd, "Step B: DeepSeek action-conditioned teacher view generation on Mind2Web offline trajectories")
+
+    if "preprocess" in selected_steps:
+        preprocess_cmd = [
+            sys.executable,
+            "scripts/preprocess_training_data.py",
+            "--distill-data",
+            str(args.distill_out),
+            "--reference-policy",
+            str(args.trajectory_out),
+            "--output-dir",
+            str(args.preprocessed_output_dir),
+            "--prefix",
+            args.preprocess_prefix,
+            "--dataset-name",
+            args.preprocess_dataset_name,
+            "--no-dpo",
+        ]
+        run_command(preprocess_cmd, "Preprocess Mind2Web Step B records into canonical planner training tensors")
 
     return 0
 
