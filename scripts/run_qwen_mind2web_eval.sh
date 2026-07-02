@@ -41,6 +41,8 @@ if [[ -f /home/Administrator/miniconda3/etc/profile.d/conda.sh ]]; then
 fi
 set -u
 
+export TRANSFORMERS_OFFLINE=1
+
 if [[ ! -f "${INDEX_PARQUET_PATH}" ]]; then
     echo "[eval] ERROR: index parquet not found: ${INDEX_PARQUET_PATH}" >&2
     echo "[eval] Please run scripts/prepare_mind2web_parquet.py first." >&2
