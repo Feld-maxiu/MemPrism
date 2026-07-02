@@ -51,6 +51,7 @@ from .reference_actions import (
 from .teacher import (
     TeacherActionScore,
     build_action_conditioned_view_teacher_prompt,
+    build_mind2web_action_conditioned_view_teacher_prompt,
     normalize_teacher_distribution,
     teacher_distribution_to_dense,
     teacher_rationales_for_logging,
@@ -81,6 +82,7 @@ __all__ = [
     "CandidateVerificationRecord",
     "TeacherActionScore",
     "build_action_conditioned_view_teacher_prompt",
+    "build_mind2web_action_conditioned_view_teacher_prompt",
     "normalize_teacher_distribution",
     "teacher_distribution_to_dense",
     "teacher_top_actions",

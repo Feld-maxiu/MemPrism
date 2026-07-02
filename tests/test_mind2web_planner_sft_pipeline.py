@@ -1,4 +1,5 @@
 import argparse
+import importlib.util
 import json
 import shutil
 import sys
@@ -107,6 +108,28 @@ def test_generate_mind2web_teacher_actions_defaults_to_action_frequency(monkeypa
     args = mod.parse_args()
 
     assert args.window_summary_channel == "action_frequency"
+
+
+def test_generate_mind2web_teacher_actions_deepseek_preset_defaults_to_chat(monkeypatch):
+    import scripts.generate_mind2web_teacher_actions as mod
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "generate_mind2web_teacher_actions.py",
+            "--preset",
+            "deepseek",
+            "--input",
+            "mind2web.jsonl",
+            "--output",
+            "mind2web.pt",
+        ],
+    )
+
+    args = mod.parse_args()
+
+    assert mod.resolve_api_config(args)["model"] == "deepseek-chat"
 
 
 def test_run_mind2web_distill_pipeline_supports_preprocess_and_offline_reference(monkeypatch):
@@ -226,6 +249,135 @@ def test_build_mind2web_teacher_payload_includes_current_reference_and_prior_exp
         {"step_idx": 0, "expert_action": {"action_type": "type", "target": "search", "value": "Boston"}}
     ]
     assert payload["prior_events"][0]["expert_action"] == {"action_type": "type", "target": "search", "value": "Boston"}
+
+
+def _candidate_window_observation(target_id: str, title: str, snippet: str) -> str:
+    return json.dumps(
+        {
+            "html_context_mode": "candidate_windows",
+            "html_context": [{"backend_node_id": target_id, "snippet": snippet}],
+            "operation_hint": {"op": "CLICK", "value": ""},
+            "positive_candidates": [
+                {
+                    "backend_node_id": target_id,
+                    "tag": "a",
+                    "attributes": {
+                        "backend_node_id": target_id,
+                        "title": title,
+                        "is_clickable": "true",
+                    },
+                    "is_original_target": False,
+                    "is_top_level_target": True,
+                }
+            ],
+            "negative_candidates": [],
+            "chosen_target": {
+                "backend_node_id": target_id,
+                "tag": "a",
+                "attributes": {
+                    "backend_node_id": target_id,
+                    "title": title,
+                    "is_clickable": "true",
+                },
+            },
+            "html_stats": {
+                "original_cleaned_html_chars": len(snippet),
+                "snippet_count": 1,
+                "snippet_chars": len(snippet),
+            },
+        },
+        ensure_ascii=False,
+    )
+
+
+def test_mind2web_teacher_event_context_uses_summary_history_not_raw_observations():
+    import scripts.generate_mind2web_teacher_actions as mod
+
+    raw_marker = "RAW_HTML_SHOULD_NOT_ENTER_TEACHER_CONTEXT"
+    prior_observation = json.loads(
+        _candidate_window_observation(
+            "1",
+            "Menu",
+            "<header>Solar Panels Powerwall Menu</header>",
+        )
+    )
+    prior_observation["raw_html"] = raw_marker
+    traj = {
+        "trajectory_id": "traj-summary",
+        "goal": "Find destination charging locations",
+        "steps": [
+            {
+                "o_t": json.dumps(prior_observation, ensure_ascii=False),
+                "a_t": '{"action_type":"click","target":"menu","value":null}',
+                "y_t": '{"executed_operation":{"op":"CLICK"},"target":{"tag":"button","attributes":{"title":"Menu"}}}',
+                "reference_next_action": {"action_type": "click", "target": "menu", "value": None},
+            },
+            {
+                "o_t": _candidate_window_observation(
+                    "2",
+                    "Find Us",
+                    "Destination Charging : Power at Your Destination. Find Us Learn More",
+                ),
+                "a_t": '{"action_type":"click","target":"find us","value":null}',
+                "y_t": '{"executed_operation":{"op":"CLICK"},"target":{"tag":"a","attributes":{"title":"Find Us"}}}',
+                "reference_next_action": {"action_type": "click", "target": "find us", "value": None},
+            },
+        ],
+    }
+
+    payload = mod.build_mind2web_teacher_payload(traj, step_idx=1)
+    context = mod.build_teacher_event_context(payload)
+
+    assert payload["observation_summary"]["focus_label"] == "Find Us"
+    assert payload["prior_summary_events"][0]["summary"]["focus_label"] == "Menu"
+    assert payload["prior_summary_events"][0]["expert_action"]["action_type"] == "click"
+    assert payload["prior_summary_events"][0]["outcome_summary"]["target_label"] == "Menu"
+    assert "prior_summary_events" in context
+    assert "summary_diffs" in context
+    assert raw_marker not in context
+    assert '"o_t"' not in context
+
+
+def test_mind2web_summary_teacher_prompt_is_separate_from_default_teacher_prompt():
+    spec = importlib.util.spec_from_file_location(
+        "teacher_file_for_mind2web_prompt_test",
+        Path("agent_system/view_planner/training/teacher.py").resolve(),
+    )
+    teacher = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = teacher
+    spec.loader.exec_module(teacher)
+
+    prompt = teacher.build_mind2web_action_conditioned_view_teacher_prompt(
+        current_summary={"surface_state": "content_section", "focus_label": "Find Us"},
+        goal="Find destination charging locations",
+        history=[
+            {
+                "step_idx": 0,
+                "summary": {"surface_state": "navigation_header", "focus_label": "Menu"},
+                "expert_action": {"action_type": "click", "target": "menu", "value": None},
+                "outcome_summary": {"executed_op": "CLICK", "target_label": "Menu"},
+            }
+        ],
+        reference_next_action={"action_type": "click", "target": "find us", "value": None},
+        summary_diffs=[],
+        top_k=3,
+    )
+
+    assert "Mind2Web" in prompt
+    assert "current_summary" in prompt
+    assert "prior_summary_events" in prompt
+    assert "raw HTML" in prompt
+    assert "EntityState" in prompt
+
+    legacy_prompt = teacher.build_action_conditioned_view_teacher_prompt(
+        observation="obs",
+        goal="goal",
+        event_stream="events",
+        reference_next_action={"action": "look"},
+        top_k=3,
+    )
+    assert "Input JSON" in legacy_prompt
+    assert "current_summary" not in legacy_prompt
 
 
 def test_build_teacher_record_handles_prior_events_global_stats_schema(monkeypatch):

@@ -293,6 +293,113 @@ def build_action_conditioned_view_teacher_prompt(
     )
 
 
+def build_mind2web_action_conditioned_view_teacher_prompt(
+    current_summary: Mapping[str, Any],
+    goal: Any,
+    history: Sequence[Mapping[str, Any]],
+    reference_next_action: Mapping[str, Any],
+    summary_diffs: Optional[Sequence[Mapping[str, Any]]] = None,
+    observation_stats: Optional[Mapping[str, Any]] = None,
+    target_vlm_spec: Optional[Mapping[str, Any]] = None,
+    action_space_description: Optional[Mapping[str, Any]] = None,
+    top_k: int = 5,
+) -> str:
+    """Build the Mind2Web summary-based action-conditioned view teacher prompt.
+
+    The default teacher prompt above is kept for ALFWorld-style symbolic
+    trajectories. Mind2Web uses compact page summaries because raw candidate
+    windows are large and web state is better represented as interaction trace.
+    """
+    if action_space_description is None:
+        raw_space = get_action_space_description()
+        action_space_description = {
+            "tau": raw_space["tau"],
+            "window": raw_space["sigma"]["window"],
+            "filter": raw_space["sigma"]["filter"],
+            "gamma": raw_space["gamma"],
+            "num_actions": raw_space["num_actions"],
+        }
+
+    payload = {
+        "goal": goal,
+        "current_summary": dict(current_summary),
+        "prior_summary_events": [dict(item) for item in history],
+        "summary_diffs": list(summary_diffs or []),
+        "reference_next_action": dict(reference_next_action),
+        "observation_stats": dict(observation_stats or {}),
+        "target_vlm_spec": dict(target_vlm_spec or {}),
+        "view_action_space": action_space_description,
+    }
+
+    return (
+        "You are a Mind2Web view teacher for MemCompiler. Your job is to select "
+        "a view action (tau, window, filter, gamma) that best exposes the "
+        "historical web interaction structure a frozen target VLM needs in "
+        "order to predict the reference next action.\n\n"
+
+        "You are given compact summaries, not raw HTML. Do not request raw HTML "
+        "and do not generate environment actions. Choose only view actions.\n\n"
+
+        "=== Mind2Web evidence model ===\n"
+        "- current_summary describes the current candidate-window page state: "
+        "surface_state, focus_label, page_topic, active_nav, visible_ctas, "
+        "global_nav_items, state_flags, anchors, and focal_text.\n"
+        "- prior_summary_events contains ALL previous decision points. Each item "
+        "contains a compact summary, the human expert action, and a compact "
+        "outcome_summary. Use the full history to decide whether the required "
+        "evidence fits recent_short, recent_long, or all.\n"
+        "- summary_diffs are rule-derived hints about changed summary keys. They "
+        "are useful evidence, but you should not blindly trust them if the "
+        "summaries and actions suggest a different structure.\n\n"
+
+        "=== tau selection for web trajectories ===\n"
+        "TemporalTrace: choose when the next action depends on the ordered "
+        "navigation/input sequence, such as Menu -> category -> CTA, or when "
+        "recent progress is the main evidence.\n"
+        "ActionEffect: choose when repeated attempts of the same action on the "
+        "same target matter, such as retrying clicks, repeated typing, or "
+        "observing no change after an action.\n"
+        "EntityState: choose when the next action depends on accumulated web "
+        "slots such as active_nav, page_topic, focused_input, typed_value, "
+        "selected_filter, dialog state, or form progress.\n"
+        "DependencyChain: choose when the current/reference action depends on "
+        "a path of prior choices or prerequisites, such as selecting a category "
+        "before a specific item or typing a query before selecting a result.\n\n"
+
+        "=== window/filter/gamma guidance ===\n"
+        "- recent_short means the last 4 steps contain all discriminative "
+        "evidence; recent_long means the last 8 steps are needed; all means "
+        "earlier steps are required.\n"
+        "- filter=all is usually appropriate for web navigation traces. Use "
+        "exception, state_update, or no_observed_change only when that outcome "
+        "type is the discriminative signal.\n"
+        "- gamma=fine keeps exact step-level details. Use it for short histories "
+        "or similar targets. Use medium/coarse when the structure is obvious "
+        "from accumulated slots or high-level navigation.\n"
+        "- Apply cost tie-break only after discriminative quality is equal: "
+        "shorter window, more selective filter, and lower gamma cost are better.\n\n"
+
+        f"Return top-{top_k} soft labels as a distribution. Scores should sum "
+        "to approximately 1. Rationales are for logging only.\n\n"
+
+        "Input JSON:\n"
+        f"{json.dumps(payload, ensure_ascii=False, indent=2)}\n\n"
+
+        "Output JSON schema:\n"
+        "{\n"
+        '  "teacher_distribution": [\n'
+        "    {\n"
+        '      "a_view": {"tau": "TemporalTrace", "window": "recent_short", '
+        '"filter": "all", "gamma": "fine"},\n'
+        '      "score": 0.52,\n'
+        '      "rationale": "brief note"\n'
+        "    }\n"
+        "  ]\n"
+        "}\n"
+        f"Return at most {top_k} items."
+    )
+
+
 def _coerce_teacher_records(raw_output: Any) -> List[Mapping[str, Any]]:
     if isinstance(raw_output, str):
         raw_output = json.loads(raw_output)

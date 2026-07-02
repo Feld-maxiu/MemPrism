@@ -34,11 +34,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from agent_system.event_stream.mind2web_observation_summary import (  # noqa: E402
+    diff_mind2web_summaries,
+    summarize_mind2web_observation,
+)
+
 
 PRESETS: Dict[str, Dict[str, str]] = {
     "deepseek": {
         "base_url": "https://api.deepseek.com/v1",
-        "model": "deepseek-reasoner",
+        "model": "deepseek-chat",
         "api_key_env": "DEEPSEEK_API_KEY",
     },
     "openai": {
@@ -222,6 +227,88 @@ def canonicalize_action(action: Any) -> Dict[str, Optional[str]]:
     return {"action_type": normalize_action_field(action, lowercase=True), "target": None, "value": None}
 
 
+def parse_jsonish(value: Any) -> Any:
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return text
+    return value
+
+
+def parse_candidate_attributes(raw_attributes: Any) -> Dict[str, Any]:
+    if isinstance(raw_attributes, Mapping):
+        return dict(raw_attributes)
+    parsed = parse_jsonish(raw_attributes)
+    return dict(parsed) if isinstance(parsed, Mapping) else {}
+
+
+def first_label_from_attributes(attrs: Mapping[str, Any]) -> Optional[str]:
+    for key in ("title", "aria-label", "aria_label", "name", "placeholder", "value", "text", "alt"):
+        value = normalize_action_field(attrs.get(key), lowercase=False)
+        if value:
+            return value
+    return None
+
+
+def focus_kind_from_tag(tag: Any, attrs: Mapping[str, Any]) -> Optional[str]:
+    tag_text = str(tag or "").strip().lower()
+    if tag_text == "a":
+        return "link"
+    if tag_text == "button":
+        return "button"
+    if tag_text == "select":
+        return "combobox"
+    if tag_text == "option":
+        return "option"
+    if tag_text == "textarea":
+        return "textbox"
+    if tag_text == "input":
+        input_type = str(attrs.get("type") or "text").strip().lower()
+        if input_type == "search":
+            return "searchbox"
+        if input_type in {"button", "submit"}:
+            return "button"
+        if input_type in {"checkbox", "radio"}:
+            return input_type
+        return "textbox"
+    return tag_text or None
+
+
+def summarize_mind2web_outcome(value: Any) -> Dict[str, Any]:
+    parsed = parse_jsonish(value)
+    if not isinstance(parsed, Mapping):
+        return {"raw": str(value)[:240] if value is not None else None}
+
+    executed = parsed.get("executed_operation") or parsed.get("operation") or {}
+    executed_op = None
+    executed_value = None
+    if isinstance(executed, Mapping):
+        executed_op = normalize_action_field(executed.get("op") or executed.get("original_op"), lowercase=False)
+        executed_value = normalize_action_field(executed.get("value"), lowercase=False)
+
+    target = parsed.get("target") or {}
+    target_label = None
+    target_kind = None
+    if isinstance(target, Mapping):
+        attrs = parse_candidate_attributes(target.get("attributes"))
+        target_label = first_label_from_attributes(attrs)
+        target_kind = focus_kind_from_tag(target.get("tag"), attrs)
+
+    return {
+        "executed_op": executed_op,
+        "executed_value": executed_value,
+        "target_label": target_label,
+        "target_kind": target_kind,
+        "action_uid": parsed.get("action_uid"),
+    }
+
+
 def extract_json_object(text: str) -> Any:
     text = text.strip()
     if text.startswith("```"):
@@ -278,17 +365,23 @@ def build_mind2web_teacher_payload(traj: Mapping[str, Any], step_idx: int) -> Di
     goal = str(first_present(traj, ("goal", "task_goal", "instruction", "task"), ""))
     current_ref_raw = first_present(step, ("reference_next_action", "a_ref", "a_t", "action"), None)
     reference_next_action = canonicalize_action(current_ref_raw) if current_ref_raw is not None else None
+    observation = str(first_present(step, ("o_t", "observation", "obs", "state"), ""))
+    observation_summary = summarize_mind2web_observation(observation)
 
     prior_events: List[Dict[str, Any]] = []
     prior_expert_actions: List[Dict[str, Any]] = []
+    prior_summary_events: List[Dict[str, Any]] = []
     for prior_idx, prior_step in enumerate(steps[:step_idx]):
         expert_raw = first_present(prior_step, ("reference_next_action", "a_ref", "a_t", "action"), None)
         expert_action = canonicalize_action(expert_raw) if expert_raw is not None else None
+        prior_observation = str(first_present(prior_step, ("o_t", "observation", "obs", "state"), ""))
+        prior_result = str(first_present(prior_step, ("y_t", "result", "feedback", "outcome", "next_observation"), ""))
+        prior_summary = summarize_mind2web_observation(prior_observation)
         event_record = {
             "step_idx": prior_idx,
-            "o_t": str(first_present(prior_step, ("o_t", "observation", "obs", "state"), "")),
+            "o_t": prior_observation,
             "a_t": first_present(prior_step, ("a_t", "action", "env_action"), expert_raw),
-            "y_t": str(first_present(prior_step, ("y_t", "result", "feedback", "outcome", "next_observation"), "")),
+            "y_t": prior_result,
             "expert_action": expert_action,
             "expert_action_repr": first_present(
                 first_present(prior_step, ("metadata", "m_t"), {}) or {},
@@ -297,17 +390,47 @@ def build_mind2web_teacher_payload(traj: Mapping[str, Any], step_idx: int) -> Di
             ),
         }
         prior_events.append(event_record)
+        prior_summary_events.append(
+            {
+                "step_idx": prior_idx,
+                "summary": prior_summary,
+                "expert_action": expert_action,
+                "expert_action_repr": event_record["expert_action_repr"],
+                "outcome_summary": summarize_mind2web_outcome(prior_result),
+            }
+        )
         if expert_action is not None:
             prior_expert_actions.append({"step_idx": prior_idx, "expert_action": expert_action})
+
+    summary_timeline = [{"step_idx": item["step_idx"], "summary": item["summary"]} for item in prior_summary_events]
+    summary_timeline.append({"step_idx": step_idx, "summary": observation_summary})
+    summary_diffs = []
+    for idx in range(1, len(summary_timeline)):
+        previous = summary_timeline[idx - 1]
+        current = summary_timeline[idx]
+        summary_diffs.append(
+            {
+                "from_step_idx": previous["step_idx"],
+                "to_step_idx": current["step_idx"],
+                "delta": diff_mind2web_summaries(previous["summary"], current["summary"]),
+            }
+        )
 
     return {
         "sample_id": f"{trajectory_id}:{step_idx}",
         "trajectory_id": trajectory_id,
         "step_idx": step_idx,
-        "observation": str(first_present(step, ("o_t", "observation", "obs", "state"), "")),
+        "observation": observation,
+        "observation_summary": observation_summary,
+        "observation_stats": {
+            "summary_chars": len(json.dumps(observation_summary, ensure_ascii=False)),
+            "raw_observation_chars": len(observation),
+        },
         "goal": goal,
         "prior_events": prior_events,
+        "prior_summary_events": prior_summary_events,
         "prior_expert_actions": prior_expert_actions,
+        "summary_diffs": summary_diffs,
         "reference_next_action": reference_next_action,
         "reference_next_action_repr": first_present(
             first_present(step, ("metadata", "m_t"), {}) or {},
@@ -318,6 +441,16 @@ def build_mind2web_teacher_payload(traj: Mapping[str, Any], step_idx: int) -> Di
 
 
 def build_teacher_event_context(payload: Mapping[str, Any]) -> str:
+    if "prior_summary_events" in payload:
+        return json.dumps(
+            {
+                "prior_summary_events": payload.get("prior_summary_events", []),
+                "prior_expert_actions": payload.get("prior_expert_actions", []),
+                "summary_diffs": payload.get("summary_diffs", []),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
     return json.dumps(
         {
             "prior_events": payload.get("prior_events", []),
@@ -375,9 +508,8 @@ def call_view_teacher(
     target_vlm_spec: Mapping[str, Any],
     args: argparse.Namespace,
 ):
-    from agent_system.view_compiler.view_types import get_action_space_description
     from agent_system.view_planner.training.teacher import (
-        build_action_conditioned_view_teacher_prompt,
+        build_mind2web_action_conditioned_view_teacher_prompt,
         normalize_teacher_distribution,
         uniform_teacher_distribution,
     )
@@ -385,13 +517,14 @@ def call_view_teacher(
     if client is None:
         return uniform_teacher_distribution()[: args.top_k]
 
-    prompt = build_action_conditioned_view_teacher_prompt(
-        observation=payload["observation"],
+    prompt = build_mind2web_action_conditioned_view_teacher_prompt(
+        current_summary=payload.get("observation_summary") or summarize_mind2web_observation(payload["observation"]),
         goal=payload["goal"],
-        event_stream=build_teacher_event_context(payload),
+        history=payload.get("prior_summary_events", []),
         reference_next_action=dict(payload["reference_next_action"]),
+        summary_diffs=payload.get("summary_diffs", []),
+        observation_stats=payload.get("observation_stats", {}),
         target_vlm_spec=target_vlm_spec,
-        action_space_description=get_action_space_description(),
         top_k=args.top_k,
     )
     base_system = (
@@ -483,14 +616,23 @@ def build_teacher_record(
         "rationales_for_logging": teacher_rationales_for_logging(teacher_dist),
         "reference_next_action": dict(reference),
         "dataset_name": args.output.stem,
-        "teacher_prompt_version": "mind2web_deepseek_stepb_v1",
+        "teacher_prompt_version": "mind2web_summary_stepb_v1",
     }
     if args.keep_text:
         record.update(
             {
                 "observation": payload["observation"],
+                "observation_summary": payload.get("observation_summary"),
                 "goal": payload["goal"],
                 "teacher_input_payload": dataclass_to_plain(payload),
+                "teacher_prompt_payload": {
+                    "goal": payload["goal"],
+                    "current_summary": payload.get("observation_summary"),
+                    "prior_summary_events": payload.get("prior_summary_events", []),
+                    "summary_diffs": payload.get("summary_diffs", []),
+                    "reference_next_action": dict(reference),
+                    "observation_stats": payload.get("observation_stats", {}),
+                },
                 "event_stream_text": build_teacher_event_context(payload),
             }
         )
@@ -508,7 +650,7 @@ def save_output(path: Path, records: Sequence[Mapping[str, Any]], args: argparse
         "top_k": args.top_k,
         "num_records": len(records),
         "dataset_name": path.stem,
-        "teacher_prompt_version": "mind2web_deepseek_stepb_v1",
+        "teacher_prompt_version": "mind2web_summary_stepb_v1",
         "contains_api_key": False,
     }
     tmp_path = path.with_name(path.name + ".tmp")
