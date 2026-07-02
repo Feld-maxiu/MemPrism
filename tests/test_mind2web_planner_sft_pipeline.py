@@ -89,6 +89,26 @@ def test_build_distill_record_offline_reference_only_rejects_missing_reference(m
         )
 
 
+def test_generate_mind2web_teacher_actions_defaults_to_action_frequency(monkeypatch):
+    import scripts.generate_mind2web_teacher_actions as mod
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "generate_mind2web_teacher_actions.py",
+            "--input",
+            "mind2web.jsonl",
+            "--output",
+            "mind2web.pt",
+        ],
+    )
+
+    args = mod.parse_args()
+
+    assert args.window_summary_channel == "action_frequency"
+
+
 def test_run_mind2web_distill_pipeline_supports_preprocess_and_offline_reference(monkeypatch):
     import scripts.run_mind2web_distill_pipeline as mod
 
@@ -136,6 +156,8 @@ def test_run_mind2web_distill_pipeline_supports_preprocess_and_offline_reference
         assert "deepseek" in distill_cmd
         assert "--offline-reference-only" in distill_cmd
         assert "--use-trajectory-actions-as-reference" not in distill_cmd
+        assert "--window-summary-channel" in distill_cmd
+        assert "action_frequency" in distill_cmd
 
         _, preprocess_cmd = calls[2]
         assert preprocess_cmd[:2] == [sys.executable, "scripts/preprocess_training_data.py"]
@@ -158,6 +180,8 @@ def test_run_mind2web_planner_sft_script_contains_full_offline_pipeline_contract
         '--step "${PIPELINE_STEP}"',
         'TEACHER_PRESET="${TEACHER_PRESET:-deepseek}"',
         '--teacher-preset "${TEACHER_PRESET}"',
+        'WINDOW_SUMMARY_CHANNEL="${WINDOW_SUMMARY_CHANNEL:-action_frequency}"',
+        '--window-summary-channel "${WINDOW_SUMMARY_CHANNEL}"',
         "--no-dpo",
         'torchrun --standalone --nproc_per_node="${TRAIN_NPROC}"',
         'python "${REPO_ROOT}/scripts/train_memcompiler_view_planner.py"',
@@ -202,3 +226,49 @@ def test_build_mind2web_teacher_payload_includes_current_reference_and_prior_exp
         {"step_idx": 0, "expert_action": {"action_type": "type", "target": "search", "value": "Boston"}}
     ]
     assert payload["prior_events"][0]["expert_action"] == {"action_type": "type", "target": "search", "value": "Boston"}
+
+
+def test_build_teacher_record_handles_prior_events_global_stats_schema(monkeypatch):
+    pytest.importorskip("torch")
+    import scripts.generate_mind2web_teacher_actions as mod
+    from agent_system.view_planner.training.teacher import uniform_teacher_distribution
+
+    monkeypatch.setattr(mod, "call_view_teacher", lambda *args, **kwargs: uniform_teacher_distribution()[:3])
+
+    payload = {
+        "sample_id": "traj-1:1",
+        "trajectory_id": "traj-1",
+        "step_idx": 1,
+        "observation": '{"page":"results"}',
+        "goal": "Search for flights to Boston",
+        "prior_events": [
+            {
+                "step_idx": 0,
+                "o_t": '{"page":"search"}',
+                "a_t": '{"action_type":"type","target":"search","value":"Boston"}',
+                "y_t": '{"status":"typed"}',
+                "expert_action": {"action_type": "type", "target": "search", "value": "Boston"},
+            }
+        ],
+        "prior_expert_actions": [
+            {"step_idx": 0, "expert_action": {"action_type": "type", "target": "search", "value": "Boston"}}
+        ],
+        "reference_next_action": {"action_type": "click", "target": "submit", "value": None},
+    }
+    args = argparse.Namespace(
+        offline_reference_only=True,
+        top_k=3,
+        output=Path("mind2web_distill.pt"),
+        window_summary_channel="legacy",
+        keep_text=False,
+    )
+
+    record = mod.build_teacher_record(
+        payload=payload,
+        client=None,
+        target_vlm_spec={"model": "target_vlm", "frozen": True},
+        args=args,
+    )
+
+    assert record["sample_id"] == "traj-1:1"
+    assert record["global_stats"].numel() == 5

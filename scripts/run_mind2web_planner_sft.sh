@@ -16,6 +16,7 @@ TEACHER_PRESET="${TEACHER_PRESET:-deepseek}"
 TEACHER_MODEL="${TEACHER_MODEL:-}"
 TEACHER_BASE_URL="${TEACHER_BASE_URL:-}"
 TEACHER_API_KEY_ENV="${TEACHER_API_KEY_ENV:-}"
+WINDOW_SUMMARY_CHANNEL="${WINDOW_SUMMARY_CHANNEL:-action_frequency}"
 CANONICAL_DISTILL="${CANONICAL_DISTILL:-}"
 
 OUTPUT_DIR="${OUTPUT_DIR:-checkpoints/planner_mind2web_minilm_d1}"
@@ -72,6 +73,7 @@ else
         --preprocess-prefix "${PREPROCESS_PREFIX}" \
         --preprocess-dataset-name "${PREPROCESS_DATASET_NAME}" \
         --teacher-preset "${TEACHER_PRESET}" \
+        --window-summary-channel "${WINDOW_SUMMARY_CHANNEL}" \
         "${TEACHER_ARGS[@]}"
 fi
 

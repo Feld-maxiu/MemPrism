@@ -149,7 +149,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--start-index", type=int, default=0)
     parser.add_argument("--decision-stride", type=int, default=1)
     parser.add_argument("--max-steps-per-trajectory", type=int, default=None)
-    parser.add_argument("--window-summary-channel", choices=["legacy", "action_frequency"], default="legacy")
+    parser.add_argument("--window-summary-channel", choices=["legacy", "action_frequency"], default="action_frequency")
     parser.add_argument("--offline-reference-only", action="store_true", default=True)
     parser.add_argument("--keep-text", action="store_true")
     parser.add_argument("--resume", action="store_true")

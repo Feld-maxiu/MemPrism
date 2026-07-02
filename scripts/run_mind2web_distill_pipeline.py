@@ -41,6 +41,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base-url", default=None)
     parser.add_argument("--api-key-env", default=None)
     parser.add_argument("--teacher-temperature", type=float, default=0.0)
+    parser.add_argument("--window-summary-channel", choices=["legacy", "action_frequency"], default="action_frequency")
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--max-retries", type=int, default=4)
     parser.add_argument("--retry-sleep", type=float, default=2.0)
@@ -114,6 +115,8 @@ def main() -> int:
             args.target_vlm_spec,
             "--decision-stride",
             str(args.decision_stride),
+            "--window-summary-channel",
+            args.window_summary_channel,
             "--offline-reference-only",
             "--save-every",
             str(args.save_every),

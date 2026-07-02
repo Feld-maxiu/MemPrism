@@ -305,11 +305,11 @@ def global_stats_tensor(stream: EventStream) -> torch.Tensor:
     stats = extract_global_stats(stream)
     return torch.tensor(
         [
-            float(stats["failure_ratio"]),
-            float(stats["state_change_ratio"]),
-            min(float(stats["unique_entities"]) / 64.0, 1.0),
-            min(float(stats["total_steps"]) / 256.0, 1.0),
-            float(stats["recent_entity_hash"]),
+            float(stats.get("failure_ratio", 0.0)),
+            float(stats.get("state_change_ratio", 0.0)),
+            float(stats.get("unique_entities_norm", 0.0)),
+            float(stats.get("total_steps_norm", 0.0)),
+            float(stats.get("recent_entity_hash", 0.0)),
         ],
         dtype=torch.float32,
     )
