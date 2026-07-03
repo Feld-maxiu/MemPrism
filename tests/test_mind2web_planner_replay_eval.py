@@ -109,7 +109,7 @@ def test_save_view_image_writes_only_planner_view_png():
         shutil.rmtree(case_root, ignore_errors=True)
 
 
-def test_mind2web_planner_defaults_to_train_stream_annotator(monkeypatch):
+def test_mind2web_planner_has_no_legacy_rule_stream_switch(monkeypatch):
     from scripts.evaluate_memcompiler_planner_mind2web import parse_args
 
     monkeypatch.setattr(
@@ -130,8 +130,42 @@ def test_mind2web_planner_defaults_to_train_stream_annotator(monkeypatch):
 
     args = parse_args()
 
-    assert args.planner_stream_annotator == "train"
-    assert args.phi_backend == "none"
+    assert args.phi_backend == "vllm"
+    assert not hasattr(args, "planner_stream_annotator")
+
+
+def test_mind2web_stepb_feature_stream_uses_phi_structured_events():
+    from agent_system.event_stream.events import OutcomeType, StateDiff, StructuredEvent
+    from scripts.generate_mind2web_teacher_actions import build_feature_event_stream
+
+    def fake_phi(raw):
+        return StructuredEvent(
+            time=0.0,
+            entity="zip",
+            act_type="type",
+            outcome_type=OutcomeType.STATE_UPDATE,
+            delta_s=[StateDiff(key="field_value", new_value="60602")],
+            tags=[],
+        )
+
+    stream = build_feature_event_stream(
+        [
+            {
+                "step_idx": 0,
+                "observation_summary": {"schema": "test", "focus_label": "zip"},
+                "outcome_summary": {"executed_op": "TYPE", "executed_value": "60602"},
+                "expert_action": {"action_type": "type", "target": "input zip", "value": "60602"},
+            }
+        ],
+        annotator=fake_phi,
+    )
+
+    _, structured = stream.get_env_stream(0)
+
+    assert structured[0].entity == "zip"
+    assert structured[0].act_type == "type"
+    assert structured[0].outcome_type == OutcomeType.STATE_UPDATE
+    assert [(delta.key, delta.new_value) for delta in structured[0].delta_s] == [("field_value", "60602")]
 
 
 def test_mind2web_planner_expert_action_uses_prepare_canonical_json():

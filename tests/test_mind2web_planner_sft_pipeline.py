@@ -130,6 +130,8 @@ def test_generate_mind2web_teacher_actions_defaults_to_action_frequency(monkeypa
     args = mod.parse_args()
 
     assert args.window_summary_channel == "action_frequency"
+    assert args.phi_backend == "vllm"
+    assert not hasattr(args, "feature_annotator")
 
 
 def test_generate_mind2web_teacher_actions_deepseek_preset_defaults_to_chat(monkeypatch):
@@ -203,6 +205,9 @@ def test_run_mind2web_distill_pipeline_supports_preprocess_and_offline_reference
         assert "--use-trajectory-actions-as-reference" not in distill_cmd
         assert "--window-summary-channel" in distill_cmd
         assert "action_frequency" in distill_cmd
+        assert "--feature-annotator" not in distill_cmd
+        assert "--phi-backend" in distill_cmd
+        assert "vllm" in distill_cmd
 
         _, preprocess_cmd = calls[2]
         assert preprocess_cmd[:2] == [sys.executable, "scripts/preprocess_training_data.py"]
@@ -227,6 +232,8 @@ def test_run_mind2web_planner_sft_script_contains_full_offline_pipeline_contract
         '--teacher-preset "${TEACHER_PRESET}"',
         'WINDOW_SUMMARY_CHANNEL="${WINDOW_SUMMARY_CHANNEL:-action_frequency}"',
         '--window-summary-channel "${WINDOW_SUMMARY_CHANNEL}"',
+        'PHI_BACKEND="${PHI_BACKEND:-vllm}"',
+        '--phi-backend "${PHI_BACKEND}"',
         "--no-dpo",
         'torchrun --standalone --nproc_per_node="${TRAIN_NPROC}"',
         'python "${REPO_ROOT}/scripts/train_memcompiler_view_planner.py"',
@@ -236,6 +243,8 @@ def test_run_mind2web_planner_sft_script_contains_full_offline_pipeline_contract
 
     for snippet in expected_snippets:
         assert snippet in content
+    assert "FEATURE_ANNOTATOR" not in content
+    assert "--feature-annotator" not in content
 
 
 def test_build_mind2web_teacher_payload_includes_current_reference_and_prior_expert_actions():
@@ -462,9 +471,24 @@ def test_mind2web_eval_saves_rendered_view_images():
 def test_build_teacher_record_handles_prior_events_global_stats_schema(monkeypatch):
     pytest.importorskip("torch")
     import scripts.generate_mind2web_teacher_actions as mod
+    from agent_system.event_stream.events import OutcomeType, StateDiff, StructuredEvent
     from agent_system.view_planner.training.teacher import uniform_teacher_distribution
 
     monkeypatch.setattr(mod, "call_view_teacher", lambda *args, **kwargs: uniform_teacher_distribution()[:3])
+    monkeypatch.setattr(
+        mod,
+        "get_phi_annotator",
+        lambda args: (
+            lambda raw: StructuredEvent(
+                time=0.0,
+                entity="search",
+                act_type="type",
+                outcome_type=OutcomeType.STATE_UPDATE,
+                delta_s=[StateDiff(key="field_value", new_value="Boston")],
+                tags=[],
+            )
+        ),
+    )
 
     payload = {
         "sample_id": "traj-1:1",
@@ -492,6 +516,7 @@ def test_build_teacher_record_handles_prior_events_global_stats_schema(monkeypat
         output=Path("mind2web_distill.pt"),
         window_summary_channel="legacy",
         keep_text=False,
+        phi_backend="vllm",
     )
 
     record = mod.build_teacher_record(

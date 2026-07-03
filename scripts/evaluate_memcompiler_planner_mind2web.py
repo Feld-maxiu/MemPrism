@@ -31,6 +31,7 @@ from agent_system.environments.env_package.mind2web.replay_env import (  # noqa:
 )
 from agent_system.environments.prompts.mind2web import DEFAULT_ACTION_SCHEMA, SOLVER_SYSTEM_PROMPT  # noqa: E402
 from agent_system.event_stream.event_stream import EventStream  # noqa: E402
+from agent_system.event_stream.mind2web_observation_summary import summarize_mind2web_observation  # noqa: E402
 from agent_system.view_compiler.compiler import OpticCompiler  # noqa: E402
 from agent_system.view_compiler.view_types import get_action_by_index, view_action_to_dict  # noqa: E402
 from scripts.evaluate_optical_view_vs_text_mind2web import (  # noqa: E402
@@ -93,17 +94,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--save-view-dir", type=Path, default=None)
     parser.add_argument("--save-view-every", type=int, default=1)
 
-    parser.add_argument(
-        "--planner-stream-annotator",
-        choices=["train", "phi"],
-        default="train",
-        help=(
-            "Annotation source for planner window_summary/global_stats. "
-            "'train' matches SFT data generation with rule-only events; "
-            "'phi' uses --phi-backend for structured event extraction."
-        ),
-    )
-    parser.add_argument("--phi-backend", choices=["none", "qwen", "api", "vllm"], default="none")
+    parser.add_argument("--phi-backend", choices=["qwen", "api", "vllm"], default="vllm")
     parser.add_argument("--qwen-model-path", default="/home/Administrator/models/Qwen3-VL-2B-Instruct")
     parser.add_argument("--phi-api-base", default="http://localhost:8001/v1")
     parser.add_argument("--phi-model-name", default="/home/Administrator/models/Qwen2.5-VL-7B-Instruct")
@@ -358,6 +349,38 @@ def _expert_action_for_step(task: Mapping[str, Any], step_idx: int, gold_action:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _compact_snapshot_summary(value: Any, max_chars: int = 1200) -> Dict[str, Any]:
+    text = str(value or "")
+    labels: List[str] = []
+    for match in re.finditer(r'-\s*(?P<role>\w+)\s+"(?P<label>[^"]+)"', text):
+        label = match.group("label").strip()
+        if label and label not in labels:
+            labels.append(label)
+        if len(labels) >= 12:
+            break
+    lower = text.lower()
+    return {
+        "schema": "mind2web_compact_snapshot_summary.v1",
+        "surface_state": "compact_snapshot" if text.strip() else "empty_snapshot",
+        "focus_label": labels[0] if labels else None,
+        "focus_kind": None,
+        "visible_ctas": labels,
+        "state_flags": {
+            "has_form": any(term in lower for term in ("textbox", "combobox", "searchbox", "textarea")),
+            "has_search": "search" in lower,
+            "menu_open": "menu" in lower,
+        },
+        "focal_text": text[:max_chars],
+    }
+
+
+def _summary_for_phi(value: Any) -> Dict[str, Any]:
+    summary = summarize_mind2web_observation(value)
+    if any(summary.get(key) for key in ("focus_label", "page_topic", "visible_ctas", "landmarks", "focal_text")):
+        return summary
+    return _compact_snapshot_summary(value)
+
+
 def _append_expert_event(
     stream: EventStream,
     *,
@@ -367,14 +390,20 @@ def _append_expert_event(
     result: str,
     annotator: Optional[Any],
 ) -> None:
+    observation_summary = _summary_for_phi(observation)
+    result_summary = {
+        "schema": "mind2web_event_result_summary.v1",
+        "next_summary": _summary_for_phi(result),
+    }
     step = {
-        "o_t": observation,
+        "o_t": json.dumps(observation_summary, ensure_ascii=False),
         "a_t": expert_action,
-        "y_t": result,
+        "y_t": json.dumps(result_summary, ensure_ascii=False),
         "r_t": 1.0,
         "metadata": {
             "dataset": "mind2web",
             "human_action_repr": expert_action,
+            "summary_source": "mind2web_observation_summary",
         },
     }
     _append_step_to_stream(stream, step, step_idx, annotator=annotator)
@@ -678,9 +707,7 @@ def main() -> int:
         args.recent_trace_steps = 0
     args.recent_trace_steps = max(0, int(args.recent_trace_steps))
 
-    use_phi_stream = args.planner_stream_annotator == "phi"
-
-    if use_phi_stream and args.phi_backend in {"api", "vllm"}:
+    if args.phi_backend in {"api", "vllm"}:
         if not args.phi_api_base:
             args.phi_api_base = args.api_base
         if not args.phi_model_name:
@@ -691,15 +718,14 @@ def main() -> int:
         client = VLMModelClient(api_base=args.api_base, model_name=args.model_name, timeout=args.timeout)
         validate_model_id(client, "main")
         args.model_name = client.model_name
-        if use_phi_stream and args.phi_backend in {"api", "vllm"}:
+        if args.phi_backend in {"api", "vllm"}:
             phi_client = VLMModelClient(api_base=args.phi_api_base, model_name=args.phi_model_name, timeout=args.phi_timeout)
             validate_model_id(phi_client, "phi")
             args.phi_model_name = phi_client.model_name
 
-    if use_phi_stream:
-        phi_annotator, phi_enabled = _build_phi_annotator(args)
-    else:
-        phi_annotator, phi_enabled = None, False
+    phi_annotator, phi_enabled = _build_phi_annotator(args)
+    if not phi_enabled:
+        raise ValueError("Mind2Web planner evaluation requires phi structured event extraction")
     tokenizer_source = args.tokenizer_path or args.model_name
     token_counter = None if args.mock else build_chat_token_counter(tokenizer_source)
 
@@ -707,7 +733,7 @@ def main() -> int:
     print(f"Index parquet={args.index_parquet}")
     print(f"Planner checkpoint={args.planner_checkpoint}")
     print(f"Task model={args.model_name if not args.mock else 'mock'} @ {args.api_base}")
-    print(f"Planner stream annotator={args.planner_stream_annotator}")
+    print("Planner stream annotator=phi")
     print(f"Phi backend={args.phi_backend}")
     print(f"Recent trace steps={args.recent_trace_steps} (text prompt only)")
     if args.save_view_dir:
@@ -719,7 +745,7 @@ def main() -> int:
         planner_checkpoint=args.planner_checkpoint,
         output_dir=args.output_dir,
         client=client,
-        phi_annotator=phi_annotator if phi_enabled else None,
+        phi_annotator=phi_annotator,
         history_length=args.history_length,
         recent_trace_steps=args.recent_trace_steps,
         limit=args.limit,
@@ -735,7 +761,7 @@ def main() -> int:
         save_view_every=args.save_view_every,
         mock=args.mock,
         print_every=args.print_every,
-        planner_stream_annotator=args.planner_stream_annotator,
+        planner_stream_annotator="phi",
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
