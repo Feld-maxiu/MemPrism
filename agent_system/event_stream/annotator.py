@@ -42,6 +42,15 @@ from .events import (
     StructuredEvent,
 )
 
+MIND2WEB_DELTA_KEYS = (
+    "page_state",
+    "overlay_state",
+    "field_value",
+    "choice_value",
+    "result_state",
+    "workflow_state",
+)
+
 
 # ---------------------------------------------------------------------------
 # Rule-based classification helpers
@@ -225,15 +234,19 @@ class EventAnnotator:
         fallback_threshold: float = 0.5,
         model_first: bool = True,
         model_input: str = "raw",
+        prompt_profile: str = "default",
         invalid_log_path: Optional[str] = None,
         invalid_log_limit: int = 50,
     ):
         if model_input not in {"raw", "prompt"}:
             raise ValueError("model_input must be either 'raw' or 'prompt'")
+        if prompt_profile not in {"default", "mind2web"}:
+            raise ValueError("prompt_profile must be either 'default' or 'mind2web'")
         self._model_fn = model_fn
         self._threshold = fallback_threshold
         self._model_first = model_first
         self._model_input = model_input
+        self._prompt_profile = prompt_profile
         self._invalid_log_path = invalid_log_path
         self._invalid_log_limit = max(0, int(invalid_log_limit))
         self._invalid_log_count = 0
@@ -665,6 +678,9 @@ class EventAnnotator:
 
     def _build_model_prompt(self, raw: RawEvent) -> str:
         """Build a compact JSON-only prompt for an instruction model."""
+        if self._prompt_profile == "mind2web":
+            return self._build_mind2web_model_prompt(raw)
+
         event_json = json.dumps({
             "observation": self._truncate(raw.o_t, 4096),
             "action": self._truncate(raw.a_t, 256),
@@ -698,6 +714,80 @@ class EventAnnotator:
             "- action='look at drawer 1', result='drawer 1 is closed' -> return{\"entity\":\"drawer 1\",\"act_type\":\"look\",\"delta_s\":[{\"key\":\"drawer 1\",\"new_value\":\"closed\"}]}\n"
             "- action='take toiletpaper from drawer 2', result='You take the toiletpaper from the drawer 2.' ->return {\"entity\":\"toiletpaper\",\"act_type\":\"pick\",\"delta_s\":[{\"key\":\"held_object\",\"new_value\":\"toiletpaper\"},{\"key\":\"toiletpaper\",\"new_value\":\"removed from drawer 2\"}]}\n"
             "- action='move toiletpaper 3 to drawer 2', result='You move the toiletpaper 3 to the drawer 2.' ->return {\"entity\":\"toiletpaper 3\",\"act_type\":\"put\",\"delta_s\":[{\"key\":\"held_object\",\"new_value\":\"(none)\"},{\"key\":\"toiletpaper 3\",\"new_value\":\"inside drawer 2\"}]}\n"
+            f"EVENT:\n{event_json}"
+        )
+
+    def _build_mind2web_model_prompt(self, raw: RawEvent) -> str:
+        """Build a Mind2Web-specific structured-event prompt."""
+        event_json = json.dumps({
+            "observation": self._truncate(raw.o_t, 4096),
+            "action": self._truncate(raw.a_t, 512),
+            "result": self._truncate(raw.y_t, 1536),
+            "reward": raw.r_t,
+            "metadata": self._truncate(raw.m_t, 768),
+        }, ensure_ascii=False, default=str)
+
+        allowed_keys = ", ".join(MIND2WEB_DELTA_KEYS)
+
+        return (
+            "You are phi, a structured event annotator for Mind2Web web-agent trajectories.\n"
+            "Extract the semantic state slot changed by the current web action. Return JSON only.\n"
+            "Return Schema:\n"
+            "{\n"
+            '  "entity": "stable semantic slot, not a DOM ref or backend_node_id",\n'
+            '  "act_type": "click|type|select|navigate|submit|other",\n'
+            '  "outcome_type": "state_update|no_observed_change|exception",\n'
+            '  "delta_s": [{"key": "one fixed key", "new_value": "new state value"}, ...],\n'
+            '  "tags": []\n'
+            "}\n"
+            f"Allowed delta_s.key values: {allowed_keys}.\n"
+            "Key meanings:\n"
+            "- page_state: page, section, route, or main content area changed.\n"
+            "- overlay_state: menu, dialog, dropdown, modal, or side panel opened/closed.\n"
+            "- field_value: text input or typed form field value changed.\n"
+            "- choice_value: select, checkbox, radio, option, or suggestion choice changed.\n"
+            "- result_state: search results, candidate list, inventory, or visible result set changed.\n"
+            "- workflow_state: task/process stage changed, such as order, submit, continue, checkout, or form progress.\n"
+            "Rules:\n"
+            "1. Use only the allowed delta_s.key values. Never invent a new key.\n"
+            "2. entity must name the concrete state slot, such as zip, range, site_menu, location_suggestion, gift_card_recipient_email, search_results, or checkout_flow.\n"
+            "3. entity should not be a raw ref, backend_node_id, bounding box, or generic UI role like button/link/textbox unless that is truly the stable slot.\n"
+            "4. delta_s is sparse: include only state variables that changed or were directly set/selected by the action.\n"
+            "5. Do not output unchanged keys. Do not output empty new_value for unchanged state.\n"
+            "6. For TYPE actions, usually use key=field_value with entity equal to the field slot and new_value equal to the typed value.\n"
+            "7. For SELECT, checkbox, radio, or clicked suggestion actions, usually use key=choice_value.\n"
+            "8. For menu/dialog/dropdown open or close, use key=overlay_state.\n"
+            "9. For navigation/content transitions, use key=page_state; add result_state only when a result/list/candidate set changed.\n"
+            "10. If there is no observable state change, use outcome_type=no_observed_change and delta_s=[].\n"
+            "Examples:\n"
+            "Example 1 EVENT:\n"
+            "{\"observation\":{\"surface_state\":\"form\",\"focus_label\":\"zip\",\"focus_kind\":\"textbox\",\"state_flags\":{\"has_form\":true,\"has_search\":true}},"
+            "\"action\":{\"action_type\":\"type\",\"target\":\"input zip enter zip\",\"value\":\"60602\"},"
+            "\"result\":{\"executed_operation\":{\"op\":\"TYPE\",\"value\":\"60602\"},\"target\":{\"tag\":\"input\",\"attributes\":{\"placeholder\":\"Enter zip\"}}},"
+            "\"metadata\":{\"dataset\":\"mind2web\",\"entity_hint\":\"input zip enter zip\"}}\n"
+            "Example 1 RETURN:\n"
+            "{\"entity\":\"zip\",\"act_type\":\"type\",\"outcome_type\":\"state_update\",\"delta_s\":[{\"key\":\"field_value\",\"new_value\":\"60602\"}],\"tags\":[]}\n"
+            "Example 2 EVENT:\n"
+            "{\"observation\":{\"surface_state\":\"form\",\"focus_label\":\"range\",\"focus_kind\":\"combobox\",\"state_flags\":{\"has_form\":true}},"
+            "\"action\":{\"action_type\":\"select\",\"target\":\"select range\",\"value\":\"50 miles\"},"
+            "\"result\":{\"executed_operation\":{\"op\":\"SELECT\",\"value\":\"50 miles\"},\"target\":{\"tag\":\"select\",\"attributes\":{\"name\":\"range\"}}},"
+            "\"metadata\":{\"dataset\":\"mind2web\",\"entity_hint\":\"select range\"}}\n"
+            "Example 2 RETURN:\n"
+            "{\"entity\":\"range\",\"act_type\":\"select\",\"outcome_type\":\"state_update\",\"delta_s\":[{\"key\":\"choice_value\",\"new_value\":\"50 miles\"}],\"tags\":[]}\n"
+            "Example 3 EVENT:\n"
+            "{\"observation\":{\"surface_state\":\"navigation_header\",\"focus_label\":\"Menu\",\"focus_kind\":\"button\",\"state_flags\":{\"menu_open\":false}},"
+            "\"action\":{\"action_type\":\"click\",\"target\":\"button Menu\",\"value\":null},"
+            "\"result\":{\"executed_operation\":{\"op\":\"CLICK\"},\"target\":{\"tag\":\"button\",\"attributes\":{\"title\":\"Menu\"}},\"next_summary\":{\"surface_state\":\"navigation_menu\",\"state_flags\":{\"menu_open\":true}}},"
+            "\"metadata\":{\"dataset\":\"mind2web\",\"entity_hint\":\"button Menu\"}}\n"
+            "Example 3 RETURN:\n"
+            "{\"entity\":\"site_menu\",\"act_type\":\"click\",\"outcome_type\":\"state_update\",\"delta_s\":[{\"key\":\"overlay_state\",\"new_value\":\"open\"}],\"tags\":[]}\n"
+            "Example 4 EVENT:\n"
+            "{\"observation\":{\"surface_state\":\"navigation\",\"focus_label\":\"View Inventory\",\"focus_kind\":\"link\",\"state_flags\":{\"has_form\":false,\"has_search\":false}},"
+            "\"action\":{\"action_type\":\"click\",\"target\":\"a View Inventory\",\"value\":null},"
+            "\"result\":{\"executed_operation\":{\"op\":\"CLICK\"},\"target\":{\"tag\":\"a\",\"attributes\":{\"title\":\"View Inventory\"}},\"next_summary\":{\"surface_state\":\"form\",\"state_flags\":{\"has_form\":true,\"has_search\":true},\"visible_ctas\":[\"zip\",\"range\"]}},"
+            "\"metadata\":{\"dataset\":\"mind2web\",\"entity_hint\":\"a View Inventory\"}}\n"
+            "Example 4 RETURN:\n"
+            "{\"entity\":\"inventory_results\",\"act_type\":\"click\",\"outcome_type\":\"state_update\",\"delta_s\":[{\"key\":\"page_state\",\"new_value\":\"inventory search form\"},{\"key\":\"result_state\",\"new_value\":\"inventory filters visible\"}],\"tags\":[]}\n"
             f"EVENT:\n{event_json}"
         )
 
@@ -759,6 +849,18 @@ class EventAnnotator:
         )
 
     def _build_retry_prompt(self, raw: RawEvent, previous_response: Any, error_reason: str) -> str:
+        if self._prompt_profile == "mind2web":
+            previous_text = self._truncate(previous_response, 1000)
+            return (
+                "Your previous response was not valid enough to parse into Mind2Web structured event JSON.\n"
+                f"Parsing issue: {error_reason or 'unknown parse error'}.\n"
+                "Return exactly one valid JSON object and nothing else. Do not use markdown fences.\n"
+                "Remember: delta_s.key must be one of "
+                f"{', '.join(MIND2WEB_DELTA_KEYS)}; delta_s must be sparse and must not include empty unchanged values.\n"
+                f"{self._build_mind2web_model_prompt(raw)}\n"
+                f"PREVIOUS_RESPONSE:\n{previous_text}"
+            )
+
         event_json = json.dumps({
             "observation": self._truncate(raw.o_t, 4096),
             "action": self._truncate(raw.a_t, 256),
@@ -789,6 +891,27 @@ class EventAnnotator:
         if isinstance(raw_value, list):
             return str(raw_value[0]).strip().lower() if raw_value else "other"
         return str(raw_value).strip().lower() or "other"
+
+    @staticmethod
+    def _normalize_mind2web_delta_key(key: Any) -> str:
+        return str(key or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+    @classmethod
+    def _filter_mind2web_deltas(cls, delta_s: List[StateDiff]) -> List[StateDiff]:
+        """Keep Mind2Web deltas inside the fixed semantic key schema."""
+        allowed = set(MIND2WEB_DELTA_KEYS)
+        out: List[StateDiff] = []
+        for sd in delta_s:
+            key = cls._normalize_mind2web_delta_key(sd.key)
+            if key not in allowed:
+                continue
+            new_value = sd.new_value
+            if new_value is None:
+                continue
+            if isinstance(new_value, str) and not new_value.strip():
+                continue
+            out.append(StateDiff(key=key, old_value=sd.old_value, new_value=new_value))
+        return out
 
     @staticmethod
     def _parse_outcome_type(raw_value: Any) -> OutcomeType:
@@ -866,7 +989,7 @@ class EventAnnotator:
         )
         has_explicit_action = raw.m_t.get("action_type") not in (None, "")
 
-        if has_explicit_entity and rule_se.entity != "unknown":
+        if has_explicit_entity and rule_se.entity != "unknown" and self._prompt_profile != "mind2web":
             entity = rule_se.entity
         else:
             entity = model_se.entity if model_se.entity and model_se.entity != "unknown" else rule_se.entity
@@ -882,7 +1005,10 @@ class EventAnnotator:
         if hard_outcome == OutcomeType.EXCEPTION:
             outcome = hard_outcome
 
-        model_deltas = self._filter_effective_deltas(raw, model_se.delta_s)
+        model_delta_candidates = model_se.delta_s
+        if self._prompt_profile == "mind2web":
+            model_delta_candidates = self._filter_mind2web_deltas(model_delta_candidates)
+        model_deltas = self._filter_effective_deltas(raw, model_delta_candidates)
         rule_deltas = self._filter_effective_deltas(raw, rule_se.delta_s)
         has_hard_delta = bool(rule_deltas) and (
             raw.m_t.get("interaction_delta")

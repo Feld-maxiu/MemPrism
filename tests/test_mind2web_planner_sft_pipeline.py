@@ -402,6 +402,63 @@ def test_mind2web_summary_teacher_prompt_is_separate_from_default_teacher_prompt
     assert "current_summary" not in legacy_prompt
 
 
+def test_mind2web_eval_selects_planner_view_actions_before_teacher_actions():
+    import scripts.evaluate_optical_view_vs_text_mind2web as mod
+
+    distill_record = {
+        "teacher_top_actions": [
+            {"tau": "TemporalTrace", "window": "recent_short", "filter": "all", "gamma": "medium"}
+        ]
+    }
+    decision = {"trajectory_id": "traj-1", "step_idx": 2}
+
+    def fake_planner_predictor(dp):
+        assert dp is decision
+        return {"tau": "ActionEffect", "window": "recent_short", "filter": "all", "gamma": "fine"}, 38
+
+    actions = mod.select_view_actions_for_decision(
+        view_source="planner",
+        distill_record=distill_record,
+        decision_point=decision,
+        planner_predictor=fake_planner_predictor,
+    )
+
+    assert actions == [
+        {
+            "a_view": {"tau": "ActionEffect", "window": "recent_short", "filter": "all", "gamma": "fine"},
+            "source": "planner",
+            "planner_action_idx": 38,
+        }
+    ]
+
+
+def test_mind2web_eval_saves_rendered_view_images():
+    import scripts.evaluate_optical_view_vs_text_mind2web as mod
+    from PIL import Image
+
+    case_root = _case_root("mind2web_rendered_views")
+    try:
+        image = Image.new("RGB", (16, 12), "white")
+        image_b64 = mod.encode_image_base64(image)
+        metadata = [{"source": "planner_view"}]
+
+        paths = mod.save_rendered_view_images(
+            save_dir=str(case_root),
+            trajectory_id="traj/with spaces",
+            step_idx=3,
+            images_base64=[image_b64],
+            image_metadata=metadata,
+        )
+
+        assert len(paths) == 1
+        saved = Path(paths[0])
+        assert saved.exists()
+        assert saved.name == "view_01.png"
+        assert metadata[0]["path"] == str(saved)
+    finally:
+        shutil.rmtree(case_root, ignore_errors=True)
+
+
 def test_build_teacher_record_handles_prior_events_global_stats_schema(monkeypatch):
     pytest.importorskip("torch")
     import scripts.generate_mind2web_teacher_actions as mod

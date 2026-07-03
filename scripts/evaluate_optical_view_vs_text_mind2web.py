@@ -39,7 +39,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import urllib.request
 import urllib.error
@@ -474,7 +474,13 @@ def _build_phi_annotator(args: argparse.Namespace):
         return EventAnnotator(), False
     if args.phi_backend == "qwen":
         model_fn = _load_qwen_phi_model_fn(args.qwen_model_path, args.phi_max_new_tokens)
-        return EventAnnotator(model_fn=model_fn, model_first=True, model_input="prompt", invalid_log_path="results/phi_invalid_samples.jsonl"), True
+        return EventAnnotator(
+            model_fn=model_fn,
+            model_first=True,
+            model_input="prompt",
+            prompt_profile="mind2web",
+            invalid_log_path="results/phi_invalid_samples.jsonl",
+        ), True
     if args.phi_backend in {"api", "vllm"}:
         model_fn = _load_phi_api_model_fn(
             api_base=args.phi_api_base,
@@ -482,7 +488,13 @@ def _build_phi_annotator(args: argparse.Namespace):
             timeout=args.phi_timeout,
             max_new_tokens=args.phi_max_new_tokens,
         )
-        return EventAnnotator(model_fn=model_fn, model_first=True, model_input="prompt", invalid_log_path="results/phi_invalid_samples.jsonl"), True
+        return EventAnnotator(
+            model_fn=model_fn,
+            model_first=True,
+            model_input="prompt",
+            prompt_profile="mind2web",
+            invalid_log_path="results/phi_invalid_samples.jsonl",
+        ), True
     raise ValueError(f"Unsupported phi backend: {args.phi_backend}")
 
 
@@ -744,6 +756,62 @@ def safe_slug(text: Any, max_len: int = 48) -> str:
     return (value or "sample")[:max_len]
 
 
+def select_view_actions_for_decision(
+    *,
+    view_source: str,
+    distill_record: Mapping[str, Any],
+    decision_point: Dict[str, Any],
+    planner_predictor: Optional[Callable[[Dict[str, Any]], Tuple[Mapping[str, Any], int]]] = None,
+) -> List[Dict[str, Any]]:
+    """Select view actions either from Step-B teacher records or a trained planner."""
+
+    if view_source == "teacher":
+        return list(distill_record.get("teacher_top_actions") or [])
+    if view_source != "planner":
+        raise ValueError(f"Unsupported view source: {view_source}")
+    if planner_predictor is None:
+        raise ValueError("view_source=planner requires a planner predictor")
+
+    planner_action, action_idx = planner_predictor(decision_point)
+    a_view = dict(planner_action.get("a_view", planner_action))
+    return [{
+        "a_view": a_view,
+        "source": "planner",
+        "planner_action_idx": int(action_idx),
+    }]
+
+
+def save_rendered_view_images(
+    *,
+    save_dir: str,
+    trajectory_id: str,
+    step_idx: int,
+    images_base64: List[str],
+    image_metadata: List[Dict[str, Any]],
+    save_every: int = 1,
+) -> List[str]:
+    """Materialize rendered view PNGs and attach paths to their metadata."""
+
+    if not save_dir or save_every <= 0 or step_idx % save_every != 0:
+        return []
+    case_dir = Path(save_dir) / safe_slug(trajectory_id, 48) / f"step_{int(step_idx):03d}"
+    case_dir.mkdir(parents=True, exist_ok=True)
+
+    paths: List[str] = []
+    for image_idx, img_b64 in enumerate(images_base64, start=1):
+        path = case_dir / f"view_{image_idx:02d}.png"
+        image_bytes = base64.b64decode(img_b64.encode("utf-8"))
+        with path.open("wb") as f:
+            f.write(image_bytes)
+        path_text = str(path)
+        paths.append(path_text)
+        if image_idx - 1 < len(image_metadata):
+            image_metadata[image_idx - 1]["path"] = path_text
+    if image_metadata:
+        write_json(case_dir / "view_image_metadata.json", image_metadata)
+    return paths
+
+
 def extract_prompt_text(messages: List[Dict[str, Any]]) -> str:
     if not messages:
         return ""
@@ -863,6 +931,9 @@ def save_failure_cases(
                 "parsed_prediction": rec.get("parsed_prediction"),
                 "n_views": rec.get("n_views", 0),
                 "teacher_actions": rec.get("teacher_actions", []),
+                "view_actions": rec.get("view_actions", []),
+                "view_source": rec.get("view_source", ""),
+                "view_image_paths": rec.get("view_image_paths", []),
                 "view_image_metadata": rec.get("view_image_metadata", []),
                 "recent_trace_steps": rec.get("recent_trace_steps", 0),
             }
@@ -876,6 +947,9 @@ def save_failure_cases(
                     "parsed_prediction": rec.get("parsed_prediction"),
                     "reference": dp.get("reference"),
                     "teacher_actions": rec.get("teacher_actions", []),
+                    "view_actions": rec.get("view_actions", []),
+                    "view_source": rec.get("view_source", ""),
+                    "view_image_paths": rec.get("view_image_paths", []),
                     "n_views": rec.get("n_views", 0),
                     "view_image_metadata": rec.get("view_image_metadata", []),
                     "recent_trace_steps": rec.get("recent_trace_steps", 0),
@@ -925,6 +999,7 @@ def save_failure_cases(
                 "has_text": bool(text_rec),
                 "has_view": bool(view_rec),
                 "view_images": len(view_rec.get("view_images_base64", [])) if view_rec else 0,
+                "view_image_paths": view_rec.get("view_image_paths", []) if view_rec else [],
                 "view_image_metadata": view_rec.get("view_image_metadata", []) if view_rec else [],
                 "recent_trace_steps": view_rec.get("recent_trace_steps", 0) if view_rec else 0,
             }
@@ -1169,6 +1244,101 @@ def load_distill_data(path: str) -> Dict[Tuple[str, int], Dict[str, Any]]:
     return lookup
 
 
+def _checkpoint_config(checkpoint: Mapping[str, Any]) -> Dict[str, Any]:
+    config = dict(checkpoint.get("config", {}) or {})
+    defaults = {
+        "d_model": 512,
+        "obs_dim": 384,
+        "goal_dim": 384,
+        "n_heads": 8,
+        "n_layers": 4,
+        "d_feedforward": 1024,
+        "dropout": 0.1,
+    }
+    for key, value in defaults.items():
+        config.setdefault(key, value)
+    return config
+
+
+def build_planner_view_predictor(
+    planner_checkpoint: str,
+    *,
+    device_name: str = "auto",
+    window_summary_channel: str = "action_frequency",
+) -> Callable[[Dict[str, Any]], Tuple[Dict[str, Any], int]]:
+    """Load a D1 planner checkpoint and return a per-decision view selector."""
+
+    import torch
+
+    from agent_system.view_compiler.view_types import get_action_by_index, view_action_to_dict
+    from agent_system.view_planner.encoder import (
+        GLOBAL_STATS_KEYS,
+        EventWindowSummarizer,
+        MiniLMTextEncoder,
+        extract_global_stats,
+    )
+    from scripts.train_memcompiler_view_planner import ViewPolicyModel, load_torch
+
+    if device_name == "auto":
+        device_name = "cuda" if torch.cuda.is_available() else "cpu"
+    device = torch.device(device_name)
+
+    checkpoint = load_torch(Path(planner_checkpoint))
+    if not isinstance(checkpoint, Mapping):
+        raise ValueError(f"Unsupported checkpoint format: {planner_checkpoint}")
+    cfg = _checkpoint_config(checkpoint)
+    model = ViewPolicyModel(
+        d_model=int(cfg["d_model"]),
+        obs_dim=int(cfg.get("obs_dim", 384)),
+        goal_dim=int(cfg.get("goal_dim", 384)),
+        n_heads=int(cfg["n_heads"]),
+        n_layers=int(cfg["n_layers"]),
+        d_feedforward=int(cfg["d_feedforward"]),
+        dropout=float(cfg["dropout"]),
+    )
+    if "model_state_dict" in checkpoint:
+        model.load_state_dict(checkpoint["model_state_dict"], strict=True)
+    else:
+        if "encoder_state_dict" in checkpoint:
+            model.encoder.load_state_dict(checkpoint["encoder_state_dict"], strict=False)
+        if "planner_state_dict" in checkpoint:
+            model.planner.load_state_dict(checkpoint["planner_state_dict"], strict=False)
+    model.to(device)
+    model.eval()
+
+    text_encoder = MiniLMTextEncoder()
+    summarizer = EventWindowSummarizer(channel=window_summary_channel)
+
+    def _predict(decision_point: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
+        stream = decision_point.get("_planner_event_stream")
+        if stream is None:
+            raise ValueError("planner decision point is missing _planner_event_stream")
+        goal = str(decision_point.get("goal") or "")
+        current_step = decision_point.get("current_step") or {}
+        observation = current_step.get("o_t") or decision_point.get("current_obs_raw") or ""
+        if not isinstance(observation, str):
+            observation = json.dumps(observation, ensure_ascii=False)
+
+        stats = extract_global_stats(stream)
+        global_stats = torch.tensor(
+            [float(stats.get(key, 0.0)) for key in GLOBAL_STATS_KEYS],
+            dtype=torch.float32,
+        )
+        features = {
+            "obs_embed": text_encoder.encode(observation).unsqueeze(0),
+            "goal_embed": text_encoder.encode(goal).unsqueeze(0),
+            "window_summary": summarizer.summarize(stream, env_idx=0).unsqueeze(0),
+            "global_stats": global_stats.unsqueeze(0),
+        }
+        batch = {key: value.to(device) for key, value in features.items()}
+        with torch.no_grad():
+            logits = model(batch)
+            action_idx = int(logits.argmax(dim=-1).item())
+        return view_action_to_dict(get_action_by_index(action_idx)), action_idx
+
+    return _predict
+
+
 def validate_model_id(client: VLMModelClient, role: str) -> None:
     """Fail fast when the configured OpenAI-compatible model id is wrong."""
     available = client.list_models()
@@ -1202,9 +1372,13 @@ def run_evaluation(
     limit: int = 0,
     start: int = 0,
     view_mode: str = "both",
+    view_source: str = "teacher",
     top_k_views: int = 3,
     view_history_mode: str = "replace",
     recent_trace_steps: int = 2,
+    planner_predictor: Optional[Callable[[Dict[str, Any]], Tuple[Mapping[str, Any], int]]] = None,
+    save_view_dir: str = "",
+    save_view_every: int = 1,
     save_failures_dir: str = "",
     save_failures_mode: str = "none",
     save_failures_limit: int = 50,
@@ -1310,6 +1484,7 @@ def run_evaluation(
             view_images_base64 = []
             view_image_metadata = []
             teacher_actions = distill_rec.get("teacher_top_actions") or []
+            rendered_image_paths: List[str] = []
             recent_trace_records = build_recent_trace_records(
                 dp["steps_prefix"][:-1],
                 current_step=si,
@@ -1325,7 +1500,12 @@ def run_evaluation(
             if recent_trace_records:
                 view_diagnostics["recent_trace_available"] += 1
 
-            if teacher_actions:
+            stream = None
+
+            def ensure_stream():
+                nonlocal stream
+                if stream is not None:
+                    return stream
                 cache_entry = stream_cache.get(tid)
                 if cache_entry is None or cache_entry.get("next_step_idx", 0) > si:
                     from agent_system.event_stream.event_stream import EventStream
@@ -1347,8 +1527,21 @@ def run_evaluation(
                     )
                     next_step_idx += 1
                 cache_entry["next_step_idx"] = next_step_idx
+                stream = cache_entry["stream"]
+                return stream
 
-                for va_entry in teacher_actions[:top_k_views]:
+            if view_source == "planner":
+                dp["_planner_event_stream"] = ensure_stream()
+            view_actions = select_view_actions_for_decision(
+                view_source=view_source,
+                distill_record=distill_rec,
+                decision_point=dp,
+                planner_predictor=planner_predictor,
+            )
+
+            if view_actions:
+                stream = ensure_stream()
+                for va_entry in view_actions[:top_k_views]:
                     image, data = render_view_image_with_data(
                         stream, va_entry,
                         goal=goal,
@@ -1371,7 +1564,7 @@ def run_evaluation(
                             view_diagnostics["recent_trace_attached"] += 1
                         meta = collect_image_metadata(
                             image,
-                            source="teacher_view",
+                            source=f"{view_source}_view",
                             view_type=view_type,
                             original_size=original_size,
                             trace_size=trace_size,
@@ -1380,6 +1573,9 @@ def run_evaluation(
                             if key in original_info and key not in meta:
                                 meta[key] = original_info[key]
                         meta["recent_trace_steps"] = recent_trace_steps
+                        if va_entry.get("source") == "planner":
+                            meta["planner_action_idx"] = va_entry.get("planner_action_idx")
+                        meta["view_action"] = va_entry.get("a_view", va_entry)
                         view_image_metadata.append(meta)
                         view_diagnostics[f"image_final_width_bucket:{(image.width // 200) * 200}"] += 1
                         if image.width > 1024:
@@ -1404,6 +1600,16 @@ def run_evaluation(
                     view_images_base64.append(encode_image_base64(trace_img))
                     view_diagnostics["recent_trace_only"] += 1
 
+            if view_images_base64 and save_view_dir:
+                rendered_image_paths = save_rendered_view_images(
+                    save_dir=save_view_dir,
+                    trajectory_id=tid,
+                    step_idx=si,
+                    images_base64=view_images_base64,
+                    image_metadata=view_image_metadata,
+                    save_every=save_view_every,
+                )
+
             include_text_history_for_view = view_history_mode == "augment"
             view_prompt = build_text_prompt(
                 goal, obs, dp["steps_prefix"][:-1], si, candidates,
@@ -1420,9 +1626,9 @@ def run_evaluation(
                 else:
                     recent_note = (
                         f" Each image begins with a RecentTrace panel containing the last {recent_trace_steps} full text-history step(s), "
-                        "followed by the teacher-selected compressed optical view."
+                        f"followed by the {view_source}-selected compressed optical view."
                         if recent_trace_steps > 0
-                        else " The image(s) contain the teacher-selected compressed optical view."
+                        else f" The image(s) contain the {view_source}-selected compressed optical view."
                     )
                     view_prompt += (
                         "\n\nOptical view image(s) are attached as the interaction history."
@@ -1456,6 +1662,9 @@ def run_evaluation(
                 "view_images_base64": list(view_images_base64),
                 "view_image_metadata": list(view_image_metadata),
                 "teacher_actions": teacher_actions[:top_k_views],
+                "view_actions": view_actions[:top_k_views],
+                "view_source": view_source,
+                "view_image_paths": list(rendered_image_paths),
                 "recent_trace_steps": recent_trace_steps,
             })
             view_diagnostics[f"n_views:{len(view_images_base64)}"] += 1
@@ -1518,6 +1727,9 @@ def run_evaluation(
                 "view_images_base64": list(task.get("view_images_base64", [])),
                 "view_image_metadata": list(task.get("view_image_metadata", [])),
                 "teacher_actions": task.get("teacher_actions", []),
+                "view_actions": task.get("view_actions", []),
+                "view_source": task.get("view_source", ""),
+                "view_image_paths": task.get("view_image_paths", []),
                 "recent_trace_steps": task.get("recent_trace_steps", 0),
             })
             if condition == "view":
@@ -1548,6 +1760,9 @@ def run_evaluation(
                 "view_images_base64": list(task.get("view_images_base64", [])),
                 "view_image_metadata": list(task.get("view_image_metadata", [])),
                 "teacher_actions": task.get("teacher_actions", []),
+                "view_actions": task.get("view_actions", []),
+                "view_source": task.get("view_source", ""),
+                "view_image_paths": task.get("view_image_paths", []),
                 "recent_trace_steps": task.get("recent_trace_steps", 0),
             })
             if condition == "view":
@@ -1654,9 +1869,11 @@ def run_evaluation(
         "evaluated_view": len(results_view),
         "text_only": stats_text,
         "text_plus_view": stats_view,
+        "view_source": view_source,
         "top_k_views": top_k_views,
         "view_history_mode": view_history_mode,
         "recent_trace_steps": recent_trace_steps,
+        "save_view_dir": save_view_dir,
         "view_diagnostics": dict(view_diagnostics.most_common()),
         "model": client.model_name,
         "api_base": client.api_base,
@@ -1687,6 +1904,20 @@ def main():
     parser.add_argument("--limit", type=int, default=0, help="max trajectories to evaluate (0=all)")
     parser.add_argument("--start", type=int, default=0, help="start offset in trajectories")
     parser.add_argument("--view-mode", choices=["text", "view", "both"], default="both")
+    parser.add_argument(
+        "--view-source",
+        choices=["teacher", "planner"],
+        default="teacher",
+        help="teacher uses Step-B teacher_top_actions; planner uses --planner-checkpoint to select views online.",
+    )
+    parser.add_argument("--planner-checkpoint", default="", help="D1/final planner checkpoint for --view-source planner.")
+    parser.add_argument("--planner-device", default="auto", help="Device for planner checkpoint inference: auto/cuda/cpu.")
+    parser.add_argument(
+        "--window-summary-channel",
+        choices=["legacy", "action_frequency"],
+        default="action_frequency",
+        help="Encoder window-summary channel used by the planner checkpoint.",
+    )
     parser.add_argument("--top-k-views", type=int, default=3, help="number of teacher view images to include")
     parser.add_argument(
         "--recent-trace-steps",
@@ -1722,6 +1953,8 @@ def main():
         default=50,
         help="Maximum number of failure cases to materialize when --save-failures-dir is set.",
     )
+    parser.add_argument("--save-view-dir", default="", help="Optional directory to save every rendered view PNG.")
+    parser.add_argument("--save-view-every", type=int, default=1, help="Save every Nth step when --save-view-dir is set.")
     parser.add_argument("--api-concurrency", type=int, default=64, help="max concurrent API requests")
     parser.add_argument("--output", default="results/mind2web_text_vs_view.json")
     parser.add_argument("--timeout", type=int, default=120)
@@ -1739,6 +1972,9 @@ def main():
     if args.disable_recent_trace:
         args.recent_trace_steps = 0
     args.recent_trace_steps = max(0, int(args.recent_trace_steps))
+    if args.view_source == "planner" and not args.planner_checkpoint:
+        print("--view-source planner requires --planner-checkpoint", file=sys.stderr)
+        sys.exit(1)
     if args.save_failures_mode != "none" and not args.save_failures_dir:
         output_path = Path(args.output)
         stem = output_path.stem or "mind2web_text_vs_view"
@@ -1762,6 +1998,13 @@ def main():
         args.phi_model_name = phi_client.model_name
 
     phi_annotator, phi_enabled = _build_phi_annotator(args)
+    planner_predictor = None
+    if args.view_source == "planner":
+        planner_predictor = build_planner_view_predictor(
+            args.planner_checkpoint,
+            device_name=args.planner_device,
+            window_summary_channel=args.window_summary_channel,
+        )
 
     print(f"API base: {args.api_base}")
     print(f"Model: {args.model_name}")
@@ -1772,9 +2015,15 @@ def main():
         print(f"Phi API base: {args.phi_api_base}")
         print(f"Phi model: {args.phi_model_name}")
     print(f"View mode: {args.view_mode}")
+    print(f"View source: {args.view_source}")
+    if args.view_source == "planner":
+        print(f"Planner checkpoint: {args.planner_checkpoint}")
+        print(f"Window summary channel: {args.window_summary_channel}")
     print(f"View history mode: {args.view_history_mode}")
     print(f"Top-K views: {args.top_k_views}")
     print(f"RecentTrace steps: {args.recent_trace_steps}")
+    if args.save_view_dir:
+        print(f"Saving rendered views to: {args.save_view_dir} (every {args.save_view_every} step)")
     if args.save_failures_dir and args.save_failures_mode != "none":
         print(f"Failure save dir: {args.save_failures_dir}")
         print(f"Failure save mode: {args.save_failures_mode} (limit={args.save_failures_limit})")
@@ -1789,9 +2038,13 @@ def main():
         limit=args.limit,
         start=args.start,
         view_mode=args.view_mode,
+        view_source=args.view_source,
         top_k_views=args.top_k_views,
         view_history_mode=args.view_history_mode,
         recent_trace_steps=args.recent_trace_steps,
+        planner_predictor=planner_predictor,
+        save_view_dir=args.save_view_dir,
+        save_view_every=args.save_view_every,
         save_failures_dir=args.save_failures_dir,
         save_failures_mode=args.save_failures_mode,
         save_failures_limit=args.save_failures_limit,
@@ -1800,6 +2053,10 @@ def main():
     elapsed = time.time() - t0
     report["elapsed_sec"] = elapsed
     report["phi_backend"] = args.phi_backend
+    report["view_source"] = args.view_source
+    report["planner_checkpoint"] = args.planner_checkpoint
+    report["window_summary_channel"] = args.window_summary_channel
+    report["save_view_dir"] = args.save_view_dir
     if args.phi_backend == "qwen":
         report["phi_model"] = args.qwen_model_path
     elif args.phi_backend in {"api", "vllm"}:
