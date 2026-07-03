@@ -531,3 +531,35 @@ def test_build_teacher_record_handles_prior_events_global_stats_schema(monkeypat
 
     assert record["sample_id"] == "traj-1:1"
     assert record["global_stats"].numel() == 5
+
+
+def test_mind2web_stepb_phi_failure_is_not_silent():
+    import scripts.generate_mind2web_teacher_actions as mod
+    from agent_system.event_stream.annotator import EventAnnotator
+
+    def broken_phi(_prompt):
+        raise RuntimeError("phi server down")
+
+    annotator = EventAnnotator(
+        model_fn=broken_phi,
+        model_first=True,
+        model_input="prompt",
+        prompt_profile="mind2web",
+    )
+
+    with pytest.raises(RuntimeError, match="phi annotation failed"):
+        mod.build_feature_event_stream(
+            [
+                {
+                    "step_idx": 0,
+                    "observation_summary": {"schema": "test", "focus_label": "zip"},
+                    "outcome_summary": {
+                        "executed_op": "TYPE",
+                        "executed_value": "60602",
+                        "next_summary": {"schema": "test", "focus_label": "zip", "typed_value": "60602"},
+                    },
+                    "expert_action": {"action_type": "type", "target": "input zip", "value": "60602"},
+                }
+            ],
+            annotator=annotator,
+        )

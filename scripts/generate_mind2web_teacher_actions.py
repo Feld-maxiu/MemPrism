@@ -595,6 +595,34 @@ def get_phi_annotator(args: argparse.Namespace):
     return annotator
 
 
+def annotator_stats(annotator: Any) -> Dict[str, Any]:
+    stats = getattr(annotator, "stats", None)
+    if isinstance(stats, dict):
+        return dict(stats)
+    return {}
+
+
+def require_phi_annotation_success(
+    annotator: Any,
+    before: Mapping[str, Any],
+    *,
+    context: str,
+) -> None:
+    after = annotator_stats(annotator)
+    if not after:
+        return
+    model_invalid_delta = int(after.get("model_invalid", 0)) - int(before.get("model_invalid", 0))
+    rule_only_delta = int(after.get("rule_only", 0)) - int(before.get("rule_only", 0))
+    if model_invalid_delta > 0 or rule_only_delta > 0:
+        last_error = str(after.get("last_model_error") or "").strip()
+        detail = f": {last_error}" if last_error else ""
+        raise RuntimeError(
+            f"Mind2Web phi annotation failed during {context}{detail}. "
+            "Refusing to continue with rule-only/no-delta events. "
+            "Check --phi-api-base, --phi-model-name, and results/phi_invalid_samples.jsonl."
+        )
+
+
 def build_feature_event_stream(prior_events: Sequence[Mapping[str, Any]], annotator: Any):
     from agent_system.event_stream.event_stream import EventStream
     from scripts.evaluate_optical_view_vs_text_mind2web import _append_step_to_stream
@@ -625,7 +653,13 @@ def build_feature_event_stream(prior_events: Sequence[Mapping[str, Any]], annota
                 "summary_source": "mind2web_observation_summary",
             },
         }
+        before_stats = annotator_stats(annotator)
         _append_step_to_stream(stream, step, event_idx, annotator=annotator)
+        require_phi_annotation_success(
+            annotator,
+            before_stats,
+            context=f"Step-B prior event {event_idx}",
+        )
     return stream
 
 

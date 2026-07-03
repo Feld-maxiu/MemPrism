@@ -4,6 +4,7 @@ import sys
 import uuid
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 
@@ -201,6 +202,32 @@ def test_mind2web_eval_expert_event_result_contains_next_summary_delta():
 
     assert result_payload["next_summary"]["focus_label"] == "Find Us"
     assert "summary_delta" in result_payload
+
+
+def test_mind2web_eval_phi_failure_is_not_silent():
+    from agent_system.event_stream.annotator import EventAnnotator
+    from agent_system.event_stream.event_stream import EventStream
+    from scripts.evaluate_memcompiler_planner_mind2web import _append_expert_event
+
+    def broken_phi(_prompt):
+        raise RuntimeError("phi server down")
+
+    annotator = EventAnnotator(
+        model_fn=broken_phi,
+        model_first=True,
+        model_input="prompt",
+        prompt_profile="mind2web",
+    )
+
+    with pytest.raises(RuntimeError, match="phi annotation failed"):
+        _append_expert_event(
+            EventStream(batch_size=1),
+            step_idx=0,
+            observation='- button "Menu" [ref=e1]',
+            expert_action='{"action_type":"click","target":"button Menu","value":null}',
+            result='- link "Find Us" [ref=e1]',
+            annotator=annotator,
+        )
 
 
 def test_mind2web_planner_expert_action_uses_prepare_canonical_json():
