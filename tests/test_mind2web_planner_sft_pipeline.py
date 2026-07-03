@@ -3,6 +3,7 @@ import importlib.util
 import json
 import shutil
 import sys
+import types
 import uuid
 from pathlib import Path
 
@@ -45,6 +46,27 @@ def test_load_reference_policies_supports_mind2web_ot_at_yt_and_instruction():
             "action": '{"action_type":"type","target":"search","value":"Boston"}',
             "result": '{"status":"typed"}',
         }
+    finally:
+        shutil.rmtree(case_root, ignore_errors=True)
+
+
+def test_preprocess_text_encoder_prefers_local_repo_folder(monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(Tensor=object))
+
+    from scripts.preprocess_training_data import (
+        MODEL_NAME,
+        resolve_text_encoder_model_path,
+    )
+
+    case_root = _case_root("minilm_preprocess_local")
+    try:
+        local_model = case_root / "sentence-transformers" / "all-MiniLM-L6-v2"
+        local_model.mkdir(parents=True)
+        (local_model / "config.json").write_text("{}", encoding="utf-8")
+
+        resolved = resolve_text_encoder_model_path(MODEL_NAME, str(case_root))
+
+        assert Path(resolved).resolve() == local_model.resolve()
     finally:
         shutil.rmtree(case_root, ignore_errors=True)
 

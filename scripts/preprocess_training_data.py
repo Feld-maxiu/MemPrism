@@ -63,10 +63,46 @@ def _first_present(mapping: Dict[str, Any], keys: Sequence[str], default: Any = 
     return default
 
 
+def _is_text_encoder_model_dir(path: Path) -> bool:
+    return path.is_dir() and (path / "config.json").is_file()
+
+
+def resolve_text_encoder_model_path(model_name: str = MODEL_NAME, cache_folder: str = MODEL_CACHE) -> str:
+    """Prefer local MiniLM folders before falling back to a Hub repo id."""
+
+    expanded_model = Path(os.path.expanduser(model_name))
+    expanded_cache = Path(os.path.expanduser(cache_folder))
+
+    if _is_text_encoder_model_dir(expanded_model):
+        return str(expanded_model)
+
+    direct_local = expanded_cache / model_name
+    if _is_text_encoder_model_dir(direct_local):
+        return str(direct_local)
+
+    model_slug = model_name.replace("/", "--")
+    snapshot_base = expanded_cache / f"models--{model_slug}" / "snapshots"
+    if snapshot_base.is_dir():
+        for snapshot in sorted(snapshot_base.iterdir(), reverse=True):
+            if _is_text_encoder_model_dir(snapshot):
+                return str(snapshot)
+
+    return model_name
+
+
 def _build_text_encoder() -> Any:
     from sentence_transformers import SentenceTransformer
 
-    model = SentenceTransformer(MODEL_NAME, cache_folder=MODEL_CACHE)
+    os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+    model_path = resolve_text_encoder_model_path(MODEL_NAME, MODEL_CACHE)
+    if model_path != MODEL_NAME:
+        print(f"  [encoder] loading MiniLM from local path: {model_path}")
+        model = SentenceTransformer(model_path)
+    else:
+        model = SentenceTransformer(MODEL_NAME, cache_folder=MODEL_CACHE)
     model.max_seq_length = 256
     model.eval()
     return model
