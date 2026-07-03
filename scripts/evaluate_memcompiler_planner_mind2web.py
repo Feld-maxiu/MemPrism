@@ -93,7 +93,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--save-view-dir", type=Path, default=None)
     parser.add_argument("--save-view-every", type=int, default=1)
 
-    parser.add_argument("--phi-backend", choices=["none", "qwen", "api", "vllm"], default="vllm")
+    parser.add_argument(
+        "--planner-stream-annotator",
+        choices=["train", "phi"],
+        default="train",
+        help=(
+            "Annotation source for planner window_summary/global_stats. "
+            "'train' matches SFT data generation with rule-only events; "
+            "'phi' uses --phi-backend for structured event extraction."
+        ),
+    )
+    parser.add_argument("--phi-backend", choices=["none", "qwen", "api", "vllm"], default="none")
     parser.add_argument("--qwen-model-path", default="/home/Administrator/models/Qwen3-VL-2B-Instruct")
     parser.add_argument("--phi-api-base", default="http://localhost:8001/v1")
     parser.add_argument("--phi-model-name", default="/home/Administrator/models/Qwen2.5-VL-7B-Instruct")
@@ -332,11 +342,17 @@ def _gold_mock_action(info: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def _expert_action_for_step(task: Mapping[str, Any], step_idx: int, gold_action: Mapping[str, Any]) -> str:
-    action_reprs = task.get("action_reprs") or []
-    if step_idx < len(action_reprs) and str(action_reprs[step_idx]).strip():
-        return str(action_reprs[step_idx]).strip()
+    raw_steps = task.get("actions") or []
+    if step_idx < len(raw_steps) and isinstance(raw_steps[step_idx], Mapping):
+        from scripts.prepare_mind2web_reference_trajectories import build_reference_action, choose_target
+
+        raw_step = raw_steps[step_idx]
+        pos_candidates = [item for item in (raw_step.get("pos_candidates") or []) if isinstance(item, Mapping)]
+        return json.dumps(build_reference_action(raw_step, choose_target(pos_candidates)), ensure_ascii=False)
+
     payload = {
-        "op": str(gold_action.get("op") or "CLICK").upper(),
+        "action_type": str(gold_action.get("op") or "CLICK").strip().lower(),
+        "target": None,
         "value": gold_action.get("value"),
     }
     return json.dumps(payload, ensure_ascii=False)
@@ -420,6 +436,7 @@ def run_evaluation(
     save_view_every: int = 1,
     mock: bool = False,
     print_every: int = 0,
+    planner_stream_annotator: str = "train",
 ) -> Dict[str, Any]:
     records = load_index_parquet(index_parquet)
     if start_index > 0:
@@ -636,6 +653,7 @@ def run_evaluation(
         "api_base": getattr(client, "api_base", ""),
         "planner_checkpoint": str(planner_checkpoint),
         "window_summary_channel": window_summary_channel,
+        "planner_stream_annotator": planner_stream_annotator,
         "recent_trace_steps": recent_trace_steps,
         "recent_trace_location": "text_prompt_only",
         "save_view_dir": str(save_view_path or ""),
@@ -660,7 +678,9 @@ def main() -> int:
         args.recent_trace_steps = 0
     args.recent_trace_steps = max(0, int(args.recent_trace_steps))
 
-    if args.phi_backend in {"api", "vllm"}:
+    use_phi_stream = args.planner_stream_annotator == "phi"
+
+    if use_phi_stream and args.phi_backend in {"api", "vllm"}:
         if not args.phi_api_base:
             args.phi_api_base = args.api_base
         if not args.phi_model_name:
@@ -671,12 +691,15 @@ def main() -> int:
         client = VLMModelClient(api_base=args.api_base, model_name=args.model_name, timeout=args.timeout)
         validate_model_id(client, "main")
         args.model_name = client.model_name
-        if args.phi_backend in {"api", "vllm"}:
+        if use_phi_stream and args.phi_backend in {"api", "vllm"}:
             phi_client = VLMModelClient(api_base=args.phi_api_base, model_name=args.phi_model_name, timeout=args.phi_timeout)
             validate_model_id(phi_client, "phi")
             args.phi_model_name = phi_client.model_name
 
-    phi_annotator, phi_enabled = _build_phi_annotator(args)
+    if use_phi_stream:
+        phi_annotator, phi_enabled = _build_phi_annotator(args)
+    else:
+        phi_annotator, phi_enabled = None, False
     tokenizer_source = args.tokenizer_path or args.model_name
     token_counter = None if args.mock else build_chat_token_counter(tokenizer_source)
 
@@ -684,6 +707,7 @@ def main() -> int:
     print(f"Index parquet={args.index_parquet}")
     print(f"Planner checkpoint={args.planner_checkpoint}")
     print(f"Task model={args.model_name if not args.mock else 'mock'} @ {args.api_base}")
+    print(f"Planner stream annotator={args.planner_stream_annotator}")
     print(f"Phi backend={args.phi_backend}")
     print(f"Recent trace steps={args.recent_trace_steps} (text prompt only)")
     if args.save_view_dir:
@@ -711,6 +735,7 @@ def main() -> int:
         save_view_every=args.save_view_every,
         mock=args.mock,
         print_every=args.print_every,
+        planner_stream_annotator=args.planner_stream_annotator,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0

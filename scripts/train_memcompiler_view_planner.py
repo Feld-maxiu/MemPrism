@@ -106,15 +106,6 @@ def parse_args() -> argparse.Namespace:
                         help="Minimum LR as ratio of initial LR for cosine schedule (default: 0.01)")
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--lambda-cost", type=float, default=0.02)
-    parser.add_argument(
-        "--lambda-tau-kl",
-        type=float,
-        default=0.0,
-        help=(
-            "Optional KL on tau marginals induced by the 144-way distribution. "
-            "Default 0 keeps existing ALFWorld training unchanged."
-        ),
-    )
     parser.add_argument("--beta", type=float, default=0.1)
     parser.add_argument("--alpha", type=float, default=0.02)
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
@@ -427,20 +418,13 @@ def distill_loss(
     action_costs: torch.Tensor,
     teacher_top_idx: torch.Tensor,
     lambda_cost: float,
-    lambda_tau_kl: float = 0.0,
 ) -> Tuple[torch.Tensor, Dict[str, float]]:
     log_probs = F.log_softmax(logits, dim=-1)
     probs = log_probs.exp()
     q_t = q_t / q_t.sum(dim=-1, keepdim=True).clamp_min(1e-8)
     kl = (q_t * (q_t.clamp_min(1e-8).log() - log_probs)).sum(dim=-1).mean()
     expected_cost = (probs * action_costs).sum(dim=-1).mean()
-
-    q_tau = q_t.view(q_t.shape[0], 4, 36).sum(dim=-1)
-    p_tau = probs.view(probs.shape[0], 4, 36).sum(dim=-1)
-    tau_marginal_kl = (
-        q_tau * (q_tau.clamp_min(1e-8).log() - p_tau.clamp_min(1e-8).log())
-    ).sum(dim=-1).mean()
-    loss = kl + lambda_cost * expected_cost + lambda_tau_kl * tau_marginal_kl
+    loss = kl + lambda_cost * expected_cost
 
     with torch.no_grad():
         pred_idx = probs.argmax(dim=-1)
@@ -450,7 +434,6 @@ def distill_loss(
     return loss, {
         "loss": float(loss.detach().item()),
         "distillation_kl": float(kl.detach().item()),
-        "tau_marginal_kl": float(tau_marginal_kl.detach().item()),
         "expected_cost": float(expected_cost.detach().item()),
         "view_type_accuracy": float((pred_tau == top_tau).float().mean().item()),
         "scope_accuracy": float((pred_sigma == top_sigma).float().mean().item()),
@@ -587,7 +570,6 @@ def train_d1_epoch(
                 batch["action_costs"],
                 batch["teacher_top_idx"],
                 args.lambda_cost,
-                args.lambda_tau_kl,
             )
         if scaler.is_enabled():
             scaler.scale(loss).backward()
@@ -621,7 +603,6 @@ def evaluate_d1(model: nn.Module, loader: Optional[DataLoader], device: torch.de
                 batch["action_costs"],
                 batch["teacher_top_idx"],
                 args.lambda_cost,
-                args.lambda_tau_kl,
             )
             accum.update(metrics, n=batch["q_T"].shape[0])
     return accum.reduce(device)

@@ -1,5 +1,6 @@
 import json
 import shutil
+import sys
 import uuid
 from pathlib import Path
 
@@ -106,3 +107,58 @@ def test_save_view_image_writes_only_planner_view_png():
         assert saved.parent.name == "traj_with_spaces"
     finally:
         shutil.rmtree(case_root, ignore_errors=True)
+
+
+def test_mind2web_planner_defaults_to_train_stream_annotator(monkeypatch):
+    from scripts.evaluate_memcompiler_planner_mind2web import parse_args
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "evaluate_memcompiler_planner_mind2web.py",
+            "--mind2web-data",
+            "/tmp/mind2web",
+            "--index-parquet",
+            "/tmp/index.parquet",
+            "--planner-checkpoint",
+            "/tmp/planner.pt",
+            "--output-dir",
+            "/tmp/out",
+        ],
+    )
+
+    args = parse_args()
+
+    assert args.planner_stream_annotator == "train"
+    assert args.phi_backend == "none"
+
+
+def test_mind2web_planner_expert_action_uses_prepare_canonical_json():
+    from scripts.evaluate_memcompiler_planner_mind2web import _expert_action_for_step
+
+    task = {
+        "action_reprs": ["[svg] -> CLICK"],
+        "actions": [
+            {
+                "operation": {"op": "CLICK", "value": None},
+                "pos_candidates": [
+                    {
+                        "backend_node_id": "42",
+                        "tag": "button",
+                        "attributes": json.dumps({"aria-label": "Close"}),
+                    }
+                ],
+            }
+        ],
+    }
+
+    text = _expert_action_for_step(task, 0, {"op": "CLICK", "value": None})
+    payload = json.loads(text)
+
+    assert payload["action_type"] == "click"
+    assert payload["value"] is None
+    assert "button" in payload["target"]
+    assert "Close" in payload["target"]
+    assert "42" in payload["target"]
+    assert "[svg]" not in text
