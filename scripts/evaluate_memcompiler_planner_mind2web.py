@@ -31,6 +31,10 @@ from agent_system.environments.env_package.mind2web.replay_env import (  # noqa:
 )
 from agent_system.environments.prompts.mind2web import DEFAULT_ACTION_SCHEMA, SOLVER_SYSTEM_PROMPT  # noqa: E402
 from agent_system.event_stream.event_stream import EventStream  # noqa: E402
+from agent_system.event_stream.mind2web_observation_summary import (  # noqa: E402
+    diff_mind2web_summaries,
+    summarize_mind2web_observation,
+)
 from agent_system.view_compiler.compiler import OpticCompiler  # noqa: E402
 from agent_system.view_compiler.view_types import get_action_by_index, view_action_to_dict  # noqa: E402
 from scripts.evaluate_optical_view_vs_text_mind2web import (  # noqa: E402
@@ -348,6 +352,38 @@ def _expert_action_for_step(task: Mapping[str, Any], step_idx: int, gold_action:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _compact_snapshot_summary(value: Any, max_chars: int = 1200) -> Dict[str, Any]:
+    text = str(value or "")
+    labels: List[str] = []
+    for match in re.finditer(r'-\s*(?P<role>\w+)\s+"(?P<label>[^"]+)"', text):
+        label = match.group("label").strip()
+        if label and label not in labels:
+            labels.append(label)
+        if len(labels) >= 12:
+            break
+    lower = text.lower()
+    return {
+        "schema": "mind2web_compact_snapshot_summary.v1",
+        "surface_state": "compact_snapshot" if text.strip() else "empty_snapshot",
+        "focus_label": labels[0] if labels else None,
+        "focus_kind": None,
+        "visible_ctas": labels,
+        "state_flags": {
+            "has_form": any(term in lower for term in ("textbox", "combobox", "searchbox", "textarea")),
+            "has_search": "search" in lower,
+            "menu_open": "menu" in lower,
+        },
+        "focal_text": text[:max_chars],
+    }
+
+
+def _summary_for_phi(value: Any) -> Dict[str, Any]:
+    summary = summarize_mind2web_observation(value)
+    if any(summary.get(key) for key in ("focus_label", "page_topic", "visible_ctas", "landmarks", "focal_text")):
+        return summary
+    return _compact_snapshot_summary(value)
+
+
 def _annotator_stats(annotator: Optional[Any]) -> Dict[str, Any]:
     stats = getattr(annotator, "stats", None)
     if isinstance(stats, dict):
@@ -385,14 +421,22 @@ def _append_expert_event(
     result: str,
     annotator: Optional[Any],
 ) -> None:
+    observation_summary = _summary_for_phi(observation)
+    next_summary = _summary_for_phi(result)
+    result_summary = {
+        "schema": "mind2web_event_result_summary.v1",
+        "next_summary": next_summary,
+        "summary_delta": diff_mind2web_summaries(observation_summary, next_summary),
+    }
     step = {
-        "o_t": observation,
+        "o_t": json.dumps(observation_summary, ensure_ascii=False),
         "a_t": expert_action,
-        "y_t": result,
+        "y_t": json.dumps(result_summary, ensure_ascii=False),
         "r_t": 1.0,
         "metadata": {
             "dataset": "mind2web",
             "human_action_repr": expert_action,
+            "summary_source": "mind2web_observation_summary",
         },
     }
     before_stats = _annotator_stats(annotator)
