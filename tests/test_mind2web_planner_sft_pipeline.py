@@ -363,6 +363,9 @@ def test_mind2web_teacher_event_context_uses_summary_history_not_raw_observation
     assert payload["prior_summary_events"][0]["summary"]["focus_label"] == "Menu"
     assert payload["prior_summary_events"][0]["expert_action"]["action_type"] == "click"
     assert payload["prior_summary_events"][0]["outcome_summary"]["target_label"] == "Menu"
+    assert payload["prior_events"][0]["outcome_summary"]["next_summary"]["focus_label"] == "Find Us"
+    assert payload["prior_summary_events"][0]["outcome_summary"]["next_summary"]["focus_label"] == "Find Us"
+    assert "summary_delta" in payload["prior_events"][0]["outcome_summary"]
     assert "prior_summary_events" in context
     assert "summary_diffs" in context
     assert raw_marker not in context

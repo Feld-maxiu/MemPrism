@@ -31,7 +31,10 @@ from agent_system.environments.env_package.mind2web.replay_env import (  # noqa:
 )
 from agent_system.environments.prompts.mind2web import DEFAULT_ACTION_SCHEMA, SOLVER_SYSTEM_PROMPT  # noqa: E402
 from agent_system.event_stream.event_stream import EventStream  # noqa: E402
-from agent_system.event_stream.mind2web_observation_summary import summarize_mind2web_observation  # noqa: E402
+from agent_system.event_stream.mind2web_observation_summary import (  # noqa: E402
+    diff_mind2web_summaries,
+    summarize_mind2web_observation,
+)
 from agent_system.view_compiler.compiler import OpticCompiler  # noqa: E402
 from agent_system.view_compiler.view_types import get_action_by_index, view_action_to_dict  # noqa: E402
 from scripts.evaluate_optical_view_vs_text_mind2web import (  # noqa: E402
@@ -391,9 +394,11 @@ def _append_expert_event(
     annotator: Optional[Any],
 ) -> None:
     observation_summary = _summary_for_phi(observation)
+    next_summary = _summary_for_phi(result)
     result_summary = {
         "schema": "mind2web_event_result_summary.v1",
-        "next_summary": _summary_for_phi(result),
+        "next_summary": next_summary,
+        "summary_delta": diff_mind2web_summaries(observation_summary, next_summary),
     }
     step = {
         "o_t": json.dumps(observation_summary, ensure_ascii=False),

@@ -168,6 +168,41 @@ def test_mind2web_stepb_feature_stream_uses_phi_structured_events():
     assert [(delta.key, delta.new_value) for delta in structured[0].delta_s] == [("field_value", "60602")]
 
 
+def test_mind2web_eval_expert_event_result_contains_next_summary_delta():
+    from scripts.evaluate_memcompiler_planner_mind2web import _append_expert_event
+    from agent_system.event_stream.event_stream import EventStream
+
+    captured = []
+
+    def fake_phi(raw):
+        captured.append(raw)
+        from agent_system.event_stream.events import OutcomeType, StateDiff, StructuredEvent
+
+        return StructuredEvent(
+            time=0.0,
+            entity="site_menu",
+            act_type="click",
+            outcome_type=OutcomeType.STATE_UPDATE,
+            delta_s=[StateDiff(key="overlay_state", new_value="open")],
+            tags=[],
+        )
+
+    stream = EventStream(batch_size=1)
+    _append_expert_event(
+        stream,
+        step_idx=0,
+        observation='- button "Menu" [ref=e1]',
+        expert_action='{"action_type":"click","target":"button Menu","value":null}',
+        result='- link "Find Us" [ref=e1]',
+        annotator=fake_phi,
+    )
+
+    result_payload = json.loads(captured[0].y_t)
+
+    assert result_payload["next_summary"]["focus_label"] == "Find Us"
+    assert "summary_delta" in result_payload
+
+
 def test_mind2web_planner_expert_action_uses_prepare_canonical_json():
     from scripts.evaluate_memcompiler_planner_mind2web import _expert_action_for_step
 

@@ -316,6 +316,29 @@ def summarize_mind2web_outcome(value: Any) -> Dict[str, Any]:
     }
 
 
+def summarize_mind2web_transition_result(
+    raw_result: Any,
+    current_summary: Mapping[str, Any],
+    next_observation: Any = None,
+) -> Dict[str, Any]:
+    """Build the action-after-result summary that phi sees as ``y_t``.
+
+    ALFWorld feeds phi the observation/result returned after executing an
+    action. Mind2Web is offline, so the equivalent result for a prior action is
+    the next dataset snapshot, compressed with the same rule summary used for
+    observations.
+    """
+    outcome = summarize_mind2web_outcome(raw_result)
+    if next_observation is None:
+        return outcome
+    next_summary = summarize_for_phi(next_observation)
+    return {
+        **outcome,
+        "next_summary": next_summary,
+        "summary_delta": diff_mind2web_summaries(current_summary, next_summary),
+    }
+
+
 def compact_snapshot_summary(value: Any, max_chars: int = 1200) -> Dict[str, Any]:
     text = str(value or "")
     labels = []
@@ -420,7 +443,17 @@ def build_mind2web_teacher_payload(traj: Mapping[str, Any], step_idx: int) -> Di
         prior_observation = str(first_present(prior_step, ("o_t", "observation", "obs", "state"), ""))
         prior_result = str(first_present(prior_step, ("y_t", "result", "feedback", "outcome", "next_observation"), ""))
         prior_summary = summarize_mind2web_observation(prior_observation)
-        outcome_summary = summarize_mind2web_outcome(prior_result)
+        next_step = steps[prior_idx + 1] if prior_idx + 1 < len(steps) else None
+        next_observation = (
+            first_present(next_step, ("o_t", "observation", "obs", "state"), None)
+            if isinstance(next_step, Mapping)
+            else None
+        )
+        outcome_summary = summarize_mind2web_transition_result(
+            prior_result,
+            prior_summary,
+            next_observation=next_observation,
+        )
         event_record = {
             "step_idx": prior_idx,
             "o_t": prior_observation,
