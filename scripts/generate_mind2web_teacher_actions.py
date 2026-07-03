@@ -22,7 +22,6 @@ import os
 import random
 import re
 import sys
-import threading
 import time
 import urllib.error
 import urllib.request
@@ -156,12 +155,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--decision-stride", type=int, default=1)
     parser.add_argument("--max-steps-per-trajectory", type=int, default=None)
     parser.add_argument("--window-summary-channel", choices=["legacy", "action_frequency"], default="action_frequency")
-    parser.add_argument("--phi-backend", choices=["qwen", "api", "vllm"], default="vllm")
-    parser.add_argument("--qwen-model-path", default="/home/Administrator/models/Qwen3-VL-2B-Instruct")
-    parser.add_argument("--phi-api-base", default="http://localhost:8001/v1")
-    parser.add_argument("--phi-model-name", default="/home/Administrator/models/Qwen2.5-VL-7B-Instruct")
-    parser.add_argument("--phi-max-new-tokens", type=int, default=1024)
-    parser.add_argument("--phi-timeout", type=int, default=300)
     parser.add_argument("--offline-reference-only", action="store_true", default=True)
     parser.add_argument("--keep-text", action="store_true")
     parser.add_argument("--resume", action="store_true")
@@ -316,65 +309,6 @@ def summarize_mind2web_outcome(value: Any) -> Dict[str, Any]:
     }
 
 
-def summarize_mind2web_transition_result(
-    raw_result: Any,
-    current_summary: Mapping[str, Any],
-    next_observation: Any = None,
-) -> Dict[str, Any]:
-    """Build the action-after-result summary that phi sees as ``y_t``.
-
-    ALFWorld feeds phi the observation/result returned after executing an
-    action. Mind2Web is offline, so the equivalent result for a prior action is
-    the next dataset snapshot, compressed with the same rule summary used for
-    observations.
-    """
-    outcome = summarize_mind2web_outcome(raw_result)
-    if next_observation is None:
-        return outcome
-    next_summary = summarize_for_phi(next_observation)
-    return {
-        **outcome,
-        "next_summary": next_summary,
-        "summary_delta": diff_mind2web_summaries(current_summary, next_summary),
-    }
-
-
-def compact_snapshot_summary(value: Any, max_chars: int = 1200) -> Dict[str, Any]:
-    text = str(value or "")
-    labels = []
-    for match in re.finditer(r'-\s*(?P<role>\w+)\s+"(?P<label>[^"]+)"', text):
-        label = match.group("label").strip()
-        if label and label not in labels:
-            labels.append(label)
-        if len(labels) >= 12:
-            break
-    lower = text.lower()
-    return {
-        "schema": "mind2web_compact_snapshot_summary.v1",
-        "surface_state": "compact_snapshot" if text.strip() else "empty_snapshot",
-        "focus_label": labels[0] if labels else None,
-        "focus_kind": None,
-        "visible_ctas": labels,
-        "state_flags": {
-            "has_form": any(term in lower for term in ("textbox", "combobox", "searchbox", "textarea")),
-            "has_search": "search" in lower,
-            "menu_open": "menu" in lower,
-        },
-        "focal_text": text[:max_chars],
-    }
-
-
-def summarize_for_phi(value: Any) -> Dict[str, Any]:
-    summary = summarize_mind2web_observation(value)
-    if any(summary.get(key) for key in ("focus_label", "page_topic", "visible_ctas", "landmarks", "focal_text")):
-        return summary
-    return compact_snapshot_summary(value)
-
-
-def json_for_phi(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, default=str)
-
-
 def extract_json_object(text: str) -> Any:
     text = text.strip()
     if text.startswith("```"):
@@ -443,24 +377,11 @@ def build_mind2web_teacher_payload(traj: Mapping[str, Any], step_idx: int) -> Di
         prior_observation = str(first_present(prior_step, ("o_t", "observation", "obs", "state"), ""))
         prior_result = str(first_present(prior_step, ("y_t", "result", "feedback", "outcome", "next_observation"), ""))
         prior_summary = summarize_mind2web_observation(prior_observation)
-        next_step = steps[prior_idx + 1] if prior_idx + 1 < len(steps) else None
-        next_observation = (
-            first_present(next_step, ("o_t", "observation", "obs", "state"), None)
-            if isinstance(next_step, Mapping)
-            else None
-        )
-        outcome_summary = summarize_mind2web_transition_result(
-            prior_result,
-            prior_summary,
-            next_observation=next_observation,
-        )
         event_record = {
             "step_idx": prior_idx,
             "o_t": prior_observation,
             "a_t": first_present(prior_step, ("a_t", "action", "env_action"), expert_raw),
             "y_t": prior_result,
-            "observation_summary": prior_summary,
-            "outcome_summary": outcome_summary,
             "expert_action": expert_action,
             "expert_action_repr": first_present(
                 first_present(prior_step, ("metadata", "m_t"), {}) or {},
@@ -475,7 +396,7 @@ def build_mind2web_teacher_payload(traj: Mapping[str, Any], step_idx: int) -> Di
                 "summary": prior_summary,
                 "expert_action": expert_action,
                 "expert_action_repr": event_record["expert_action_repr"],
-                "outcome_summary": outcome_summary,
+                "outcome_summary": summarize_mind2web_outcome(prior_result),
             }
         )
         if expert_action is not None:
@@ -567,115 +488,12 @@ def build_client(args: argparse.Namespace) -> Optional[OpenAICompatibleChatClien
     )
 
 
-_PHI_ANNOTATOR_LOCAL = threading.local()
+def build_feature_inputs(observation: Any, goal: Any, prior_events: Sequence[Mapping[str, Any]], window_summary_channel: str):
+    from scripts.generate_memcompiler_distill_data import build_event_stream, make_encoder_features, lightweight_structural_action_costs
 
-
-def get_phi_annotator(args: argparse.Namespace):
-    cache_key = (
-        args.phi_backend,
-        args.qwen_model_path,
-        args.phi_api_base,
-        args.phi_model_name,
-        args.phi_max_new_tokens,
-        args.phi_timeout,
-    )
-    cached_key = getattr(_PHI_ANNOTATOR_LOCAL, "cache_key", None)
-    cached = getattr(_PHI_ANNOTATOR_LOCAL, "annotator", None)
-    if cached is not None and cached_key == cache_key:
-        return cached
-
-    from scripts.evaluate_optical_view_vs_text_mind2web import _build_phi_annotator
-
-    annotator, enabled = _build_phi_annotator(args)
-    if not enabled:
-        raise ValueError("Mind2Web Step-B planner features require an enabled phi annotator")
-
-    _PHI_ANNOTATOR_LOCAL.cache_key = cache_key
-    _PHI_ANNOTATOR_LOCAL.annotator = annotator
-    return annotator
-
-
-def annotator_stats(annotator: Any) -> Dict[str, Any]:
-    stats = getattr(annotator, "stats", None)
-    if isinstance(stats, dict):
-        return dict(stats)
-    return {}
-
-
-def require_phi_annotation_success(
-    annotator: Any,
-    before: Mapping[str, Any],
-    *,
-    context: str,
-) -> None:
-    after = annotator_stats(annotator)
-    if not after:
-        return
-    model_invalid_delta = int(after.get("model_invalid", 0)) - int(before.get("model_invalid", 0))
-    rule_only_delta = int(after.get("rule_only", 0)) - int(before.get("rule_only", 0))
-    if model_invalid_delta > 0 or rule_only_delta > 0:
-        last_error = str(after.get("last_model_error") or "").strip()
-        detail = f": {last_error}" if last_error else ""
-        raise RuntimeError(
-            f"Mind2Web phi annotation failed during {context}{detail}. "
-            "Refusing to continue with rule-only/no-delta events. "
-            "Check --phi-api-base, --phi-model-name, and results/phi_invalid_samples.jsonl."
-        )
-
-
-def build_feature_event_stream(prior_events: Sequence[Mapping[str, Any]], annotator: Any):
-    from agent_system.event_stream.event_stream import EventStream
-    from scripts.evaluate_optical_view_vs_text_mind2web import _append_step_to_stream
-
-    stream = EventStream(batch_size=1)
-    for event_idx, event in enumerate(prior_events):
-        if not isinstance(event, Mapping):
-            continue
-        observation_summary = event.get("observation_summary")
-        if observation_summary is None:
-            observation_summary = summarize_for_phi(first_present(event, ("o_t", "observation", "obs", "state"), ""))
-        outcome_summary = event.get("outcome_summary")
-        if outcome_summary is None:
-            outcome_summary = summarize_mind2web_outcome(
-                first_present(event, ("y_t", "result", "feedback", "outcome", "next_observation"), "")
-            )
-        expert_action = event.get("expert_action")
-        if expert_action is None:
-            expert_action = canonicalize_action(first_present(event, ("a_t", "action", "env_action"), None))
-        step = {
-            "o_t": json_for_phi(observation_summary),
-            "a_t": json_for_phi(expert_action) if isinstance(expert_action, Mapping) else expert_action,
-            "y_t": json_for_phi(outcome_summary),
-            "r_t": first_present(event, ("r_t", "reward"), 1.0),
-            "metadata": {
-                "dataset": "mind2web",
-                "human_action_repr": event.get("expert_action_repr"),
-                "summary_source": "mind2web_observation_summary",
-            },
-        }
-        before_stats = annotator_stats(annotator)
-        _append_step_to_stream(stream, step, event_idx, annotator=annotator)
-        require_phi_annotation_success(
-            annotator,
-            before_stats,
-            context=f"Step-B prior event {event_idx}",
-        )
-    return stream
-
-
-def build_feature_inputs(
-    observation: Any,
-    goal: Any,
-    prior_events: Sequence[Mapping[str, Any]],
-    window_summary_channel: str,
-    args: argparse.Namespace,
-):
-    from scripts.generate_memcompiler_distill_data import make_encoder_features, lightweight_structural_action_costs
-
-    annotator = get_phi_annotator(args)
-    stream = build_feature_event_stream(prior_events, annotator)
+    stream = build_event_stream([event for event in prior_events if isinstance(event, Mapping)])
     features = make_encoder_features(
-        json_for_phi(summarize_for_phi(observation)),
+        observation,
         goal,
         stream,
         window_summary_channel=window_summary_channel,
@@ -780,7 +598,6 @@ def build_teacher_record(
         goal=payload["goal"],
         prior_events=payload.get("prior_events", []),
         window_summary_channel=args.window_summary_channel,
-        args=args,
     )
     teacher_dist = call_view_teacher(client, payload, target_vlm_spec, args)
 
@@ -834,10 +651,6 @@ def save_output(path: Path, records: Sequence[Mapping[str, Any]], args: argparse
         "num_records": len(records),
         "dataset_name": path.stem,
         "teacher_prompt_version": "mind2web_summary_stepb_v1",
-        "planner_feature_annotator": "phi",
-        "phi_backend": args.phi_backend,
-        "phi_api_base": args.phi_api_base,
-        "phi_model_name": args.phi_model_name,
         "contains_api_key": False,
     }
     tmp_path = path.with_name(path.name + ".tmp")
@@ -925,10 +738,6 @@ def main() -> int:
                 "preset": args.preset,
                 "resolved_model": resolve_api_config(args)["model"],
                 "resolved_base_url": resolve_api_config(args)["base_url"],
-                "planner_feature_annotator": "phi",
-                "phi_backend": args.phi_backend,
-                "phi_model_name": args.phi_model_name,
-                "phi_api_base": args.phi_api_base,
                 "mock": args.mock,
                 "api_concurrency": args.api_concurrency,
             },

@@ -17,12 +17,6 @@ TEACHER_MODEL="${TEACHER_MODEL:-}"
 TEACHER_BASE_URL="${TEACHER_BASE_URL:-}"
 TEACHER_API_KEY_ENV="${TEACHER_API_KEY_ENV:-}"
 WINDOW_SUMMARY_CHANNEL="${WINDOW_SUMMARY_CHANNEL:-action_frequency}"
-PHI_BACKEND="${PHI_BACKEND:-vllm}"
-QWEN_MODEL_PATH="${QWEN_MODEL_PATH:-/home/Administrator/models/Qwen3-VL-2B-Instruct}"
-PHI_API_BASE="${PHI_API_BASE:-http://localhost:8001/v1}"
-PHI_MODEL_NAME="${PHI_MODEL_NAME:-/home/Administrator/models/Qwen2.5-VL-7B-Instruct}"
-PHI_MAX_NEW_TOKENS="${PHI_MAX_NEW_TOKENS:-1024}"
-PHI_TIMEOUT="${PHI_TIMEOUT:-300}"
 CANONICAL_DISTILL="${CANONICAL_DISTILL:-}"
 
 OUTPUT_DIR="${OUTPUT_DIR:-checkpoints/planner_mind2web_minilm_d1}"
@@ -80,12 +74,6 @@ else
         --preprocess-dataset-name "${PREPROCESS_DATASET_NAME}" \
         --teacher-preset "${TEACHER_PRESET}" \
         --window-summary-channel "${WINDOW_SUMMARY_CHANNEL}" \
-        --phi-backend "${PHI_BACKEND}" \
-        --qwen-model-path "${QWEN_MODEL_PATH}" \
-        --phi-api-base "${PHI_API_BASE}" \
-        --phi-model-name "${PHI_MODEL_NAME}" \
-        --phi-max-new-tokens "${PHI_MAX_NEW_TOKENS}" \
-        --phi-timeout "${PHI_TIMEOUT}" \
         "${TEACHER_ARGS[@]}"
 fi
 

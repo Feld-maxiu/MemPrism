@@ -42,12 +42,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--api-key-env", default=None)
     parser.add_argument("--teacher-temperature", type=float, default=0.0)
     parser.add_argument("--window-summary-channel", choices=["legacy", "action_frequency"], default="action_frequency")
-    parser.add_argument("--phi-backend", choices=["qwen", "api", "vllm"], default="vllm")
-    parser.add_argument("--qwen-model-path", default="/home/Administrator/models/Qwen3-VL-2B-Instruct")
-    parser.add_argument("--phi-api-base", default="http://localhost:8001/v1")
-    parser.add_argument("--phi-model-name", default="/home/Administrator/models/Qwen2.5-VL-7B-Instruct")
-    parser.add_argument("--phi-max-new-tokens", type=int, default=1024)
-    parser.add_argument("--phi-timeout", type=int, default=300)
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--max-retries", type=int, default=4)
     parser.add_argument("--retry-sleep", type=float, default=2.0)
@@ -123,18 +117,6 @@ def main() -> int:
             str(args.decision_stride),
             "--window-summary-channel",
             args.window_summary_channel,
-            "--phi-backend",
-            args.phi_backend,
-            "--qwen-model-path",
-            args.qwen_model_path,
-            "--phi-api-base",
-            args.phi_api_base,
-            "--phi-model-name",
-            args.phi_model_name,
-            "--phi-max-new-tokens",
-            str(args.phi_max_new_tokens),
-            "--phi-timeout",
-            str(args.phi_timeout),
             "--offline-reference-only",
             "--save-every",
             str(args.save_every),
