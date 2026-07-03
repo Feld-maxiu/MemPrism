@@ -78,6 +78,31 @@ def _write_jsonl(path: Path, rows: Iterable[Mapping[str, Any]]) -> None:
             handle.write(json.dumps(dict(row), ensure_ascii=False) + "\n")
 
 
+def _chat_with_optional_stop(
+    client: Any,
+    messages: List[Dict[str, Any]],
+    *,
+    temperature: float,
+    max_tokens: int,
+    stop: Optional[List[str]] = None,
+) -> Mapping[str, Any]:
+    try:
+        return client.chat(
+            messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stop=stop,
+        )
+    except TypeError as exc:
+        if "stop" not in str(exc):
+            raise
+        return client.chat(
+            messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+
+
 def _message_text(message: Mapping[str, Any]) -> str:
     content = message.get("content")
     if isinstance(content, str):
@@ -236,7 +261,8 @@ def run_evaluation(
                     split_to_steps[split].append(row)
                     break
 
-            result = client.chat(
+            result = _chat_with_optional_stop(
+                client,
                 messages,
                 temperature=temperature,
                 max_tokens=request_max_tokens,

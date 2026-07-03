@@ -148,7 +148,7 @@ def test_replay_env_builds_brief_action_only_history():
         shutil.rmtree(case_root, ignore_errors=True)
 
 
-def test_replay_env_stops_on_wrong_action():
+def test_replay_env_continues_with_next_offline_snapshot_on_wrong_action():
     from agent_system.environments.env_package.mind2web.replay_env import Mind2WebReplayEnv
 
     case_root = _case_root("replay_failure")
@@ -158,14 +158,23 @@ def test_replay_env_stops_on_wrong_action():
         env = Mind2WebReplayEnv(case_root, records, history_length=2)
         env.reset(index=0)
 
-        final_observation, reward, done, step_info = env.step({"op": "CLICK", "ref": "e1", "value": None})
+        next_observation, reward, done, step_info = env.step({"op": "CLICK", "ref": "e1", "value": None})
 
-        assert final_observation == ""
+        assert next_observation == '- button "Submit" [ref=e1]'
         assert reward == 0.0
-        assert done is True
+        assert done is False
         assert step_info["won"] is False
         assert step_info["num_correct_steps"] == 0
         assert step_info["action_accuracy"] == 0.0
+
+        final_observation, reward, done, step_info = env.step({"op": "CLICK", "ref": "e1", "value": None})
+
+        assert final_observation == ""
+        assert reward == 1.0
+        assert done is True
+        assert step_info["won"] is False
+        assert step_info["num_correct_steps"] == 1
+        assert step_info["action_accuracy"] == 0.5
     finally:
         shutil.rmtree(case_root, ignore_errors=True)
 
