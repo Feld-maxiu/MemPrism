@@ -283,6 +283,36 @@ def test_run_mind2web_planner_sft_script_contains_full_offline_pipeline_contract
         assert snippet in content
 
 
+def test_run_mind2web_planner_phi_transition_eval_script_contains_vllm_launcher_contract():
+    script_path = Path("scripts/run_mind2web_planner_phi_transition_eval.sh")
+    assert script_path.exists()
+    content = script_path.read_text(encoding="utf-8")
+
+    expected_snippets = [
+        'PLANNER_CKPT="${PLANNER_CKPT:-checkpoints/planner_mind2web_phi_tau2_then_tau0_calib_lr2e6/d1_epoch_1.pt}"',
+        'POLICY_MODEL="${POLICY_MODEL:-/home/Administrator/models/Qwen2.5-VL-7B-Instruct}"',
+        'SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-$(basename "${POLICY_MODEL}")}"',
+        'POLICY_PORT="${POLICY_PORT:-8000}"',
+        'POLICY_GPUS="${POLICY_GPUS:-0,1,2,3}"',
+        'POLICY_TP="${POLICY_TP:-4}"',
+        'MAX_MODEL_LEN="${MAX_MODEL_LEN:-32768}"',
+        'trap cleanup EXIT',
+        'CUDA_VISIBLE_DEVICES="${POLICY_GPUS}" vllm serve "${POLICY_MODEL_PATH}"',
+        '--served-model-name "${SERVED_MODEL_NAME}"',
+        'curl -s "http://localhost:${POLICY_PORT}/health"',
+        'python "${REPO_ROOT}/scripts/evaluate_memcompiler_planner_mind2web.py"',
+        '--planner-checkpoint "${PLANNER_CKPT_PATH}"',
+        '--api-base "http://localhost:${POLICY_PORT}/v1"',
+        '--phi-api-base "http://localhost:${POLICY_PORT}/v1"',
+        '--model-name "${SERVED_MODEL_NAME}"',
+        '--phi-model-name "${PHI_MODEL_NAME}"',
+        '--tokenizer-path "${POLICY_MODEL_PATH}"',
+    ]
+
+    for snippet in expected_snippets:
+        assert snippet in content
+
+
 def test_build_mind2web_teacher_payload_includes_current_reference_and_prior_expert_actions():
     import scripts.generate_mind2web_teacher_actions as mod
 
