@@ -348,13 +348,22 @@ def _append_expert_event(
     step_idx: int,
     observation: str,
     expert_action: str,
+    gold_action: Optional[Mapping[str, Any]] = None,
     result: str,
     annotator: Optional[Any],
 ) -> None:
+    action_payload: Any = expert_action
+    if gold_action is not None:
+        action_payload = {
+            "op": str(gold_action.get("op") or "CLICK").upper(),
+            "target": expert_action or gold_action.get("ref"),
+            "value": gold_action.get("value"),
+        }
     step = {
         "o_t": observation,
-        "a_t": expert_action,
+        "a_t": action_payload,
         "y_t": result,
+        "after_observation": result,
         "r_t": 1.0,
         "metadata": {
             "dataset": "mind2web",
@@ -574,6 +583,7 @@ def run_evaluation(
                 step_idx=step_idx,
                 observation=observation,
                 expert_action=expert_action,
+                gold_action=gold_action,
                 result=result_observation,
                 annotator=phi_annotator,
             )

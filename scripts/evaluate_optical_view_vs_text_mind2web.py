@@ -523,6 +523,8 @@ def _append_step_to_stream(
     annotator: Optional[Any] = None,
 ) -> None:
     """Append a single Mind2Web step into an EventStream."""
+    from agent_system.event_stream.mind2web_phi_input import build_mind2web_phi_event, is_mind2web_phi_event
+
     a_t = step.get("a_t") or step.get("reference_next_action")
     if isinstance(a_t, dict):
         a_t = json.dumps(a_t, ensure_ascii=False)
@@ -567,21 +569,36 @@ def _append_step_to_stream(
         obs_text = json.dumps(obs_text, ensure_ascii=False)
 
     r_t = step.get("r_t")
+    after_observation = step.get("after_observation") or step.get("next_o_t") or step.get("after_o_t")
+    if after_observation is not None and not isinstance(after_observation, str):
+        after_observation = json.dumps(after_observation, ensure_ascii=False)
+
+    phi_event = step.get("mind2web_phi_event")
+    if not is_mind2web_phi_event(phi_event) and after_observation is not None:
+        phi_event = build_mind2web_phi_event(
+            before_observation=obs_text,
+            action=a_t,
+            after_observation=after_observation,
+        )
+
+    metadata = {
+        **action_meta,
+        "timestamp": float(event_idx),
+        "step_idx": event_idx,
+        "action_label": action_label,
+        "entity_hint": entity_hint,
+        "dataset": "mind2web",
+        "interaction_delta": True,
+    }
+    if is_mind2web_phi_event(phi_event):
+        metadata["mind2web_phi_event"] = phi_event
 
     record = {
         "o_t": [obs_text],
         "a_t": [a_t],
         "y_t": [y_t],
         "r_t": [r_t],
-        "m_t": [{
-            **action_meta,
-            "timestamp": float(event_idx),
-            "step_idx": event_idx,
-            "action_label": action_label,
-            "entity_hint": entity_hint,
-            "dataset": "mind2web",
-            "interaction_delta": True,
-        }],
+        "m_t": [metadata],
     }
     stream.store(record, annotator=annotator)
 
@@ -599,7 +616,10 @@ def build_event_stream_from_prefix(
     annotator = annotator or EventAnnotator()
 
     for i in range(step_idx):
-        _append_step_to_stream(stream, steps[i], i, annotator=annotator)
+        step = dict(steps[i])
+        if "after_observation" not in step and i + 1 < len(steps):
+            step["after_observation"] = steps[i + 1].get("o_t") or steps[i + 1].get("observation")
+        _append_step_to_stream(stream, step, i, annotator=annotator)
 
     return stream
 

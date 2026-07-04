@@ -38,6 +38,7 @@ from agent_system.event_stream.mind2web_observation_summary import (  # noqa: E4
     diff_mind2web_summaries,
     summarize_mind2web_observation,
 )
+from agent_system.event_stream.mind2web_phi_input import build_mind2web_phi_event  # noqa: E402
 
 
 PRESETS: Dict[str, Dict[str, str]] = {
@@ -381,13 +382,27 @@ def build_mind2web_teacher_payload(traj: Mapping[str, Any], step_idx: int) -> Di
         expert_raw = first_present(prior_step, ("reference_next_action", "a_ref", "a_t", "action"), None)
         expert_action = canonicalize_action(expert_raw) if expert_raw is not None else None
         prior_observation = str(first_present(prior_step, ("o_t", "observation", "obs", "state"), ""))
+        after_observation = str(
+            first_present(
+                steps[prior_idx + 1] if prior_idx + 1 < len(steps) else {},
+                ("o_t", "observation", "obs", "state"),
+                "",
+            )
+        )
         prior_result = str(first_present(prior_step, ("y_t", "result", "feedback", "outcome", "next_observation"), ""))
         prior_summary = summarize_mind2web_observation(prior_observation)
+        action_for_phi = expert_action if expert_action is not None else first_present(prior_step, ("a_t", "action", "env_action"), expert_raw)
         event_record = {
             "step_idx": prior_idx,
             "o_t": prior_observation,
             "a_t": first_present(prior_step, ("a_t", "action", "env_action"), expert_raw),
             "y_t": prior_result,
+            "after_observation": after_observation,
+            "mind2web_phi_event": build_mind2web_phi_event(
+                before_observation=prior_observation,
+                action=action_for_phi,
+                after_observation=after_observation,
+            ),
             "expert_action": expert_action,
             "expert_action_repr": first_present(
                 first_present(prior_step, ("metadata", "m_t"), {}) or {},

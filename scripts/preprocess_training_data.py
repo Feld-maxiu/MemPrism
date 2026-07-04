@@ -28,6 +28,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import torch
 
+from agent_system.event_stream.mind2web_phi_input import build_mind2web_phi_event
+
 os.environ.setdefault("HF_HOME", "/home/Administrator/models")
 os.environ.setdefault("TRANSFORMERS_CACHE", "/home/Administrator/models")
 
@@ -108,7 +110,10 @@ def _build_text_encoder() -> Any:
     return model
 
 
-def load_reference_policies(jsonl_paths: Sequence[Path]) -> Dict[Tuple[str, int], Dict[str, Any]]:
+def load_reference_policies(
+    jsonl_paths: Sequence[Path],
+    dataset_name: str = "",
+) -> Dict[Tuple[str, int], Dict[str, Any]]:
     lookup: Dict[Tuple[str, int], Dict[str, Any]] = {}
     for path in jsonl_paths:
         if not path.exists():
@@ -121,6 +126,13 @@ def load_reference_policies(jsonl_paths: Sequence[Path]) -> Dict[Tuple[str, int]
                     continue
                 traj = json.loads(line)
                 tid = traj["trajectory_id"]
+                traj_dataset = str(
+                    traj.get("dataset_name")
+                    or traj.get("dataset")
+                    or dataset_name
+                    or ""
+                ).strip().lower()
+                is_mind2web = traj_dataset == "mind2web"
                 goal_text = _first_present(traj, ("goal", "task_goal", "instruction", "task"), "")
                 steps = list(traj.get("steps", []))
                 for step_idx, step in enumerate(steps):
@@ -129,16 +141,31 @@ def load_reference_policies(jsonl_paths: Sequence[Path]) -> Dict[Tuple[str, int]
                     result_text = _first_present(step, ("result", "y_t", "feedback", "outcome", "next_observation"), "")
                     prior_events = []
                     for prior_idx, prior_step in enumerate(steps[:step_idx]):
-                        prior_events.append({
+                        prior_observation = _first_present(prior_step, ("observation", "o_t", "obs", "state"), "")
+                        prior_action = _first_present(prior_step, ("action", "a_t", "env_action"), "")
+                        prior_event = {
                             "step_idx": prior_idx,
-                            "o_t": _first_present(prior_step, ("observation", "o_t", "obs", "state"), ""),
-                            "a_t": _first_present(prior_step, ("action", "a_t", "env_action"), ""),
+                            "o_t": prior_observation,
+                            "a_t": prior_action,
                             "y_t": _first_present(
                                 prior_step,
                                 ("result", "y_t", "feedback", "outcome", "next_observation"),
                                 "",
                             ),
-                        })
+                        }
+                        if is_mind2web:
+                            after_observation = _first_present(
+                                steps[prior_idx + 1] if prior_idx + 1 < len(steps) else {},
+                                ("observation", "o_t", "obs", "state"),
+                                "",
+                            )
+                            prior_event["after_observation"] = after_observation
+                            prior_event["mind2web_phi_event"] = build_mind2web_phi_event(
+                                before_observation=prior_observation,
+                                action=prior_action,
+                                after_observation=after_observation,
+                            )
+                        prior_events.append(prior_event)
                     key = (tid, step_idx)
                     lookup[key] = {
                         "observation": obs_text,
@@ -391,7 +418,7 @@ def main():
         print(f"  phi backend:    {args.phi_backend}")
     print("=" * 60)
 
-    ref_lookup = load_reference_policies(args.reference_policy)
+    ref_lookup = load_reference_policies(args.reference_policy, dataset_name=args.dataset_name)
     if not ref_lookup:
         print("[error] no reference entries loaded; check --reference-policy paths")
         sys.exit(1)

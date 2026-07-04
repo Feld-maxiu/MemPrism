@@ -102,6 +102,36 @@ def test_diff_mind2web_summaries_reports_key_updates():
     assert delta["updates"]["state_flags.menu_open"]["new"] is False
 
 
+def test_build_mind2web_phi_event_uses_before_action_after_summary_diff():
+    from agent_system.event_stream.mind2web_phi_input import build_mind2web_phi_event
+
+    before = _observation_payload()
+    after = _observation_payload()
+    after["html_context"][0]["snippet"] = (
+        '<section backend_node_id="17186">'
+        "<h2>Location Results</h2>"
+        "<p>Choose a destination charging location.</p>"
+        '<button backend_node_id="18001" title="Apply">Apply</button>'
+        "</section>"
+    )
+    after["chosen_target"]["attributes"]["title"] = "Apply"
+    after["chosen_target"]["backend_node_id"] = "18001"
+    after["positive_candidates"][0]["attributes"]["title"] = "Apply"
+    after["positive_candidates"][0]["backend_node_id"] = "18001"
+
+    event = build_mind2web_phi_event(
+        before_observation=json.dumps(before),
+        action={"action_type": "click", "target": "Find Us", "value": None},
+        after_observation=json.dumps(after),
+    )
+
+    assert set(event) == {"before_summary", "action", "after_summary", "summary_diff"}
+    assert event["action"] == {"op": "CLICK", "target": "Find Us", "value": None}
+    assert event["before_summary"]["focus_label"] == "Find Us"
+    assert event["after_summary"]["focus_label"] == "Apply"
+    assert "focus_label" in event["summary_diff"]["changed_keys"]
+
+
 def test_summary_handles_mind2web_window_artifacts_without_false_dialog():
     from agent_system.event_stream.mind2web_observation_summary import summarize_mind2web_observation
 

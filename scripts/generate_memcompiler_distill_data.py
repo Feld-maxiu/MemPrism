@@ -41,6 +41,7 @@ if str(REPO_ROOT) not in sys.path:
 from agent_system.event_stream.annotator import EventAnnotator  # noqa: E402
 from agent_system.event_stream.event_stream import EventStream  # noqa: E402
 from agent_system.event_stream.events import RawEvent  # noqa: E402
+from agent_system.event_stream.mind2web_phi_input import build_mind2web_phi_event  # noqa: E402
 from agent_system.view_compiler.view_types import (  # noqa: E402
     get_action_space_description,
     view_action_to_dict,
@@ -253,10 +254,24 @@ def event_mapping_to_raw(event: Mapping[str, Any], step_idx: int = 0) -> RawEven
     metadata = dict(first_present(event, ("m_t", "metadata", "meta"), {}) or {})
     metadata.setdefault("step_idx", step_idx)
     metadata.setdefault("timestamp", float(step_idx))
+    observation = first_present(event, ("o_t", "observation", "obs", "state"), "")
+    action = first_present(event, ("a_t", "action", "env_action"), "")
+    result = first_present(event, ("y_t", "result", "feedback", "outcome", "next_observation"), "")
+    after_observation = first_present(event, ("after_observation", "next_o_t", "after_o_t"), None)
+    if "mind2web_phi_event" in event:
+        metadata["mind2web_phi_event"] = event["mind2web_phi_event"]
+        metadata.setdefault("dataset", "mind2web")
+    elif after_observation is not None:
+        metadata["mind2web_phi_event"] = build_mind2web_phi_event(
+            before_observation=observation,
+            action=action,
+            after_observation=after_observation,
+        )
+        metadata.setdefault("dataset", "mind2web")
     return RawEvent(
-        o_t=first_present(event, ("o_t", "observation", "obs", "state"), ""),
-        a_t=first_present(event, ("a_t", "action", "env_action"), ""),
-        y_t=first_present(event, ("y_t", "result", "feedback", "outcome", "next_observation"), ""),
+        o_t=observation,
+        a_t=action,
+        y_t=result,
         r_t=first_present(event, ("r_t", "reward"), None),
         m_t=metadata,
     )

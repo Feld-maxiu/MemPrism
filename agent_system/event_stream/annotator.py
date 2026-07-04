@@ -41,6 +41,7 @@ from .events import (
     StateDiff,
     StructuredEvent,
 )
+from .mind2web_phi_input import build_mind2web_phi_event, is_mind2web_phi_event
 
 MIND2WEB_DELTA_KEYS = (
     "page_state",
@@ -719,19 +720,20 @@ class EventAnnotator:
 
     def _build_mind2web_model_prompt(self, raw: RawEvent) -> str:
         """Build a Mind2Web-specific structured-event prompt."""
-        event_json = json.dumps({
-            "observation": self._truncate(raw.o_t, 4096),
-            "action": self._truncate(raw.a_t, 512),
-            "result": self._truncate(raw.y_t, 1536),
-            "reward": raw.r_t,
-            "metadata": self._truncate(raw.m_t, 768),
-        }, ensure_ascii=False, default=str)
+        event_payload = raw.m_t.get("mind2web_phi_event") if isinstance(raw.m_t, Mapping) else None
+        if not is_mind2web_phi_event(event_payload):
+            event_payload = build_mind2web_phi_event(
+                before_observation=raw.o_t,
+                action=raw.a_t,
+                after_observation=raw.y_t,
+            )
+        event_json = json.dumps(event_payload, ensure_ascii=False, default=str)
 
         allowed_keys = ", ".join(MIND2WEB_DELTA_KEYS)
 
         return (
             "You are phi, a structured event annotator for Mind2Web web-agent trajectories.\n"
-            "Extract the semantic state slot changed by the current web action. Return JSON only.\n"
+            "Extract the semantic state slot changed by the current web action from the compact transition summary. Return JSON only.\n"
             "Return Schema:\n"
             "{\n"
             '  "entity": "stable semantic slot, not a DOM ref or backend_node_id",\n'
@@ -752,7 +754,7 @@ class EventAnnotator:
             "1. Use only the allowed delta_s.key values. Never invent a new key.\n"
             "2. entity must name the concrete state slot, such as zip, range, site_menu, location_suggestion, gift_card_recipient_email, search_results, or checkout_flow.\n"
             "3. entity should not be a raw ref, backend_node_id, bounding box, or generic UI role like button/link/textbox unless that is truly the stable slot.\n"
-            "4. delta_s is sparse: include only state variables that changed or were directly set/selected by the action.\n"
+            "4. The EVENT contains before_summary, action, after_summary, and summary_diff. Use summary_diff first, then before/after summaries for context.\n"
             "5. Do not output unchanged keys. Do not output empty new_value for unchanged state.\n"
             "6. For TYPE actions, usually use key=field_value with entity equal to the field slot and new_value equal to the typed value.\n"
             "7. For SELECT, checkbox, radio, or clicked suggestion actions, usually use key=choice_value.\n"
@@ -761,31 +763,31 @@ class EventAnnotator:
             "10. If there is no observable state change, use outcome_type=no_observed_change and delta_s=[].\n"
             "Examples:\n"
             "Example 1 EVENT:\n"
-            "{\"observation\":{\"surface_state\":\"form\",\"focus_label\":\"zip\",\"focus_kind\":\"textbox\",\"state_flags\":{\"has_form\":true,\"has_search\":true}},"
-            "\"action\":{\"action_type\":\"type\",\"target\":\"input zip enter zip\",\"value\":\"60602\"},"
-            "\"result\":{\"executed_operation\":{\"op\":\"TYPE\",\"value\":\"60602\"},\"target\":{\"tag\":\"input\",\"attributes\":{\"placeholder\":\"Enter zip\"}}},"
-            "\"metadata\":{\"dataset\":\"mind2web\",\"entity_hint\":\"input zip enter zip\"}}\n"
+            "{\"before_summary\":{\"surface_state\":\"form\",\"focus_label\":\"zip\",\"focus_kind\":\"textbox\",\"state_flags\":{\"has_form\":true,\"has_search\":true}},"
+            "\"action\":{\"op\":\"TYPE\",\"target\":\"input zip enter zip\",\"value\":\"60602\"},"
+            "\"after_summary\":{\"surface_state\":\"form\",\"focus_label\":\"zip\",\"focus_kind\":\"textbox\",\"typed_value\":\"60602\",\"state_flags\":{\"has_form\":true,\"has_search\":true}},"
+            "\"summary_diff\":{\"changed_keys\":[\"typed_value\"],\"updates\":{\"typed_value\":{\"old\":null,\"new\":\"60602\"}}}}\n"
             "Example 1 RETURN:\n"
             "{\"entity\":\"zip\",\"act_type\":\"type\",\"outcome_type\":\"state_update\",\"delta_s\":[{\"key\":\"field_value\",\"new_value\":\"60602\"}],\"tags\":[]}\n"
             "Example 2 EVENT:\n"
-            "{\"observation\":{\"surface_state\":\"form\",\"focus_label\":\"range\",\"focus_kind\":\"combobox\",\"state_flags\":{\"has_form\":true}},"
-            "\"action\":{\"action_type\":\"select\",\"target\":\"select range\",\"value\":\"50 miles\"},"
-            "\"result\":{\"executed_operation\":{\"op\":\"SELECT\",\"value\":\"50 miles\"},\"target\":{\"tag\":\"select\",\"attributes\":{\"name\":\"range\"}}},"
-            "\"metadata\":{\"dataset\":\"mind2web\",\"entity_hint\":\"select range\"}}\n"
+            "{\"before_summary\":{\"surface_state\":\"form\",\"focus_label\":\"range\",\"focus_kind\":\"combobox\",\"state_flags\":{\"has_form\":true}},"
+            "\"action\":{\"op\":\"SELECT\",\"target\":\"select range\",\"value\":\"50 miles\"},"
+            "\"after_summary\":{\"surface_state\":\"form\",\"focus_label\":\"range\",\"focus_kind\":\"combobox\",\"typed_value\":\"50 miles\",\"state_flags\":{\"has_form\":true}},"
+            "\"summary_diff\":{\"changed_keys\":[\"typed_value\"],\"updates\":{\"typed_value\":{\"old\":null,\"new\":\"50 miles\"}}}}\n"
             "Example 2 RETURN:\n"
             "{\"entity\":\"range\",\"act_type\":\"select\",\"outcome_type\":\"state_update\",\"delta_s\":[{\"key\":\"choice_value\",\"new_value\":\"50 miles\"}],\"tags\":[]}\n"
             "Example 3 EVENT:\n"
-            "{\"observation\":{\"surface_state\":\"navigation_header\",\"focus_label\":\"Menu\",\"focus_kind\":\"button\",\"state_flags\":{\"menu_open\":false}},"
-            "\"action\":{\"action_type\":\"click\",\"target\":\"button Menu\",\"value\":null},"
-            "\"result\":{\"executed_operation\":{\"op\":\"CLICK\"},\"target\":{\"tag\":\"button\",\"attributes\":{\"title\":\"Menu\"}},\"next_summary\":{\"surface_state\":\"navigation_menu\",\"state_flags\":{\"menu_open\":true}}},"
-            "\"metadata\":{\"dataset\":\"mind2web\",\"entity_hint\":\"button Menu\"}}\n"
+            "{\"before_summary\":{\"surface_state\":\"navigation_header\",\"focus_label\":\"Menu\",\"focus_kind\":\"button\",\"state_flags\":{\"menu_open\":false}},"
+            "\"action\":{\"op\":\"CLICK\",\"target\":\"button Menu\",\"value\":null},"
+            "\"after_summary\":{\"surface_state\":\"navigation_menu\",\"focus_label\":\"Menu\",\"focus_kind\":\"button\",\"state_flags\":{\"menu_open\":true}},"
+            "\"summary_diff\":{\"changed_keys\":[\"surface_state\",\"state_flags\"],\"updates\":{\"surface_state\":{\"old\":\"navigation_header\",\"new\":\"navigation_menu\"},\"state_flags.menu_open\":{\"old\":false,\"new\":true}}}}\n"
             "Example 3 RETURN:\n"
             "{\"entity\":\"site_menu\",\"act_type\":\"click\",\"outcome_type\":\"state_update\",\"delta_s\":[{\"key\":\"overlay_state\",\"new_value\":\"open\"}],\"tags\":[]}\n"
             "Example 4 EVENT:\n"
-            "{\"observation\":{\"surface_state\":\"navigation\",\"focus_label\":\"View Inventory\",\"focus_kind\":\"link\",\"state_flags\":{\"has_form\":false,\"has_search\":false}},"
-            "\"action\":{\"action_type\":\"click\",\"target\":\"a View Inventory\",\"value\":null},"
-            "\"result\":{\"executed_operation\":{\"op\":\"CLICK\"},\"target\":{\"tag\":\"a\",\"attributes\":{\"title\":\"View Inventory\"}},\"next_summary\":{\"surface_state\":\"form\",\"state_flags\":{\"has_form\":true,\"has_search\":true},\"visible_ctas\":[\"zip\",\"range\"]}},"
-            "\"metadata\":{\"dataset\":\"mind2web\",\"entity_hint\":\"a View Inventory\"}}\n"
+            "{\"before_summary\":{\"surface_state\":\"navigation\",\"focus_label\":\"View Inventory\",\"focus_kind\":\"link\",\"state_flags\":{\"has_form\":false,\"has_search\":false}},"
+            "\"action\":{\"op\":\"CLICK\",\"target\":\"a View Inventory\",\"value\":null},"
+            "\"after_summary\":{\"surface_state\":\"form\",\"state_flags\":{\"has_form\":true,\"has_search\":true},\"visible_ctas\":[\"zip\",\"range\"]},"
+            "\"summary_diff\":{\"changed_keys\":[\"surface_state\",\"visible_ctas\",\"state_flags\"],\"updates\":{\"surface_state\":{\"old\":\"navigation\",\"new\":\"form\"},\"state_flags.has_form\":{\"old\":false,\"new\":true},\"state_flags.has_search\":{\"old\":false,\"new\":true}}}}\n"
             "Example 4 RETURN:\n"
             "{\"entity\":\"inventory_results\",\"act_type\":\"click\",\"outcome_type\":\"state_update\",\"delta_s\":[{\"key\":\"page_state\",\"new_value\":\"inventory search form\"},{\"key\":\"result_state\",\"new_value\":\"inventory filters visible\"}],\"tags\":[]}\n"
             f"EVENT:\n{event_json}"

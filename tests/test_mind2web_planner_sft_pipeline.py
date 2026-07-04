@@ -33,19 +33,24 @@ def test_load_reference_policies_supports_mind2web_ot_at_yt_and_instruction():
                     "o_t": '{"page":"search"}',
                     "a_t": '{"action_type":"type","target":"search","value":"Boston"}',
                     "y_t": '{"status":"typed"}',
+                },
+                {
+                    "o_t": '{"page":"results"}',
+                    "a_t": '{"action_type":"click","target":"submit","value":null}',
+                    "y_t": '{"status":"clicked"}',
                 }
             ],
         }
         path.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
 
-        lookup = load_reference_policies([path])
+        lookup = load_reference_policies([path], dataset_name="mind2web")
 
-        assert lookup[("traj-1", 0)] == {
-            "observation": '{"page":"search"}',
-            "goal": "Search for flights to Boston",
-            "action": '{"action_type":"type","target":"search","value":"Boston"}',
-            "result": '{"status":"typed"}',
-        }
+        assert lookup[("traj-1", 0)]["observation"] == '{"page":"search"}'
+        assert lookup[("traj-1", 0)]["goal"] == "Search for flights to Boston"
+        assert lookup[("traj-1", 0)]["action"] == '{"action_type":"type","target":"search","value":"Boston"}'
+        assert lookup[("traj-1", 0)]["result"] == '{"status":"typed"}'
+        assert lookup[("traj-1", 1)]["prior_events"][0]["o_t"] == '{"page":"search"}'
+        assert lookup[("traj-1", 1)]["prior_events"][0]["after_observation"] == '{"page":"results"}'
     finally:
         shutil.rmtree(case_root, ignore_errors=True)
 
@@ -311,6 +316,13 @@ def test_build_mind2web_teacher_payload_includes_current_reference_and_prior_exp
         {"step_idx": 0, "expert_action": {"action_type": "type", "target": "search", "value": "Boston"}}
     ]
     assert payload["prior_events"][0]["expert_action"] == {"action_type": "type", "target": "search", "value": "Boston"}
+    assert payload["prior_events"][0]["after_observation"] == '{"page":"results"}'
+    assert set(payload["prior_events"][0]["mind2web_phi_event"]) == {
+        "before_summary",
+        "action",
+        "after_summary",
+        "summary_diff",
+    }
 
 
 def _candidate_window_observation(target_id: str, title: str, snippet: str) -> str:
