@@ -543,3 +543,72 @@ def test_build_teacher_record_handles_prior_events_global_stats_schema(monkeypat
 
     assert record["sample_id"] == "traj-1:1"
     assert record["global_stats"].numel() == 5
+
+
+def test_preprocess_rebuilds_event_features_from_existing_distill_labels(monkeypatch):
+    torch = pytest.importorskip("torch")
+    import scripts.preprocess_training_data as mod
+    from agent_system.event_stream.events import OutcomeType, StateDiff, StructuredEvent
+
+    class FakeEncoder:
+        def get_embedding_dimension(self):
+            return 384
+
+        def encode(self, texts, **_kwargs):
+            return torch.ones((len(texts), 384), dtype=torch.float32)
+
+    class FakePhiAnnotator:
+        def __call__(self, raw):
+            return StructuredEvent(
+                time=float(raw.m_t.get("timestamp", 0.0)),
+                entity="submit_button",
+                act_type="click",
+                outcome_type=OutcomeType.STATE_UPDATE,
+                delta_s=[StateDiff(key="page_state", new_value="submitted")],
+            )
+
+    monkeypatch.setattr(mod, "_build_text_encoder", lambda: FakeEncoder())
+
+    preprocessor = mod.Preprocessor()
+    distill_records = [
+        {
+            "sample_id": "traj-1:1",
+            "trajectory_id": "traj-1",
+            "step_idx": 1,
+            "q_T": [1.0] + [0.0] * 143,
+            "action_costs": [0.0] * 144,
+            "teacher_top_actions": [{"a_view": {"type": "dummy"}}],
+            "global_stats": [0.0] * 8,
+            "window_summary": [0.0] * 128,
+        }
+    ]
+    ref_lookup = {
+        ("traj-1", 1): {
+            "observation": '{"page":"results"}',
+            "goal": "Submit the search",
+            "prior_events": [
+                {
+                    "o_t": '{"page":"search"}',
+                    "a_t": '{"op":"CLICK","ref":"e1"}',
+                    "y_t": '{"page":"results"}',
+                }
+            ],
+        }
+    }
+
+    distill_out, _ = preprocessor.process(
+        distill_records,
+        ref_lookup,
+        dataset_name="mind2web",
+        build_dpo_pairs=False,
+        rebuild_event_features=True,
+        window_summary_channel="action_frequency",
+        annotator=FakePhiAnnotator(),
+    )
+
+    rebuilt = distill_out[0]
+    assert rebuilt["q_T"][0].item() == pytest.approx(1.0)
+    assert rebuilt["teacher_top_actions"] == [{"a_view": {"type": "dummy"}}]
+    assert rebuilt["global_stats"][1].item() == pytest.approx(1.0)
+    assert rebuilt["global_stats"][7].item() == pytest.approx(1.0)
+    assert rebuilt["window_summary"][0].item() == pytest.approx(1.0)

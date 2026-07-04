@@ -122,16 +122,30 @@ def load_reference_policies(jsonl_paths: Sequence[Path]) -> Dict[Tuple[str, int]
                 traj = json.loads(line)
                 tid = traj["trajectory_id"]
                 goal_text = _first_present(traj, ("goal", "task_goal", "instruction", "task"), "")
-                for step_idx, step in enumerate(traj.get("steps", [])):
+                steps = list(traj.get("steps", []))
+                for step_idx, step in enumerate(steps):
                     obs_text = _first_present(step, ("observation", "o_t", "obs", "state"), "")
                     action_text = _first_present(step, ("action", "a_t", "env_action"), "")
                     result_text = _first_present(step, ("result", "y_t", "feedback", "outcome", "next_observation"), "")
+                    prior_events = []
+                    for prior_idx, prior_step in enumerate(steps[:step_idx]):
+                        prior_events.append({
+                            "step_idx": prior_idx,
+                            "o_t": _first_present(prior_step, ("observation", "o_t", "obs", "state"), ""),
+                            "a_t": _first_present(prior_step, ("action", "a_t", "env_action"), ""),
+                            "y_t": _first_present(
+                                prior_step,
+                                ("result", "y_t", "feedback", "outcome", "next_observation"),
+                                "",
+                            ),
+                        })
                     key = (tid, step_idx)
                     lookup[key] = {
                         "observation": obs_text,
                         "goal": goal_text,
                         "action": action_text,
                         "result": result_text,
+                        "prior_events": prior_events,
                     }
     print(f"  [ref] loaded {len(lookup)} (trajectory_id, step_idx) entries from {len(jsonl_paths)} file(s)")
     return lookup
@@ -183,6 +197,31 @@ def expand_global_stats(old_stats: List[float]) -> List[float]:
     return new_stats
 
 
+def build_phi_annotator(args: argparse.Namespace):
+    from scripts.evaluate_optical_view_vs_text_mind2web import _build_phi_annotator
+
+    return _build_phi_annotator(args)
+
+
+def rebuild_event_feature_tensors(
+    prior_events: Sequence[Dict[str, Any]],
+    *,
+    annotator: Optional[Any] = None,
+    window_summary_channel: str = "action_frequency",
+    window_size: int = 8,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    from agent_system.view_planner.encoder import EventWindowSummarizer, GLOBAL_STATS_KEYS, extract_global_stats
+    from agent_system.view_planner.training.bc_trainer import lightweight_structural_action_costs
+    from scripts.generate_memcompiler_distill_data import build_event_stream
+
+    stream = build_event_stream([event for event in prior_events if isinstance(event, dict)], annotator=annotator)
+    summarizer = EventWindowSummarizer(window_size=window_size, output_dim=128, channel=window_summary_channel)
+    stats = extract_global_stats(stream)
+    global_stats = torch.tensor([float(stats.get(key, 0.0)) for key in GLOBAL_STATS_KEYS], dtype=torch.float32)
+    action_costs = lightweight_structural_action_costs(stream).detach().cpu().to(dtype=torch.float32)
+    return summarizer.summarize(stream), global_stats, action_costs
+
+
 class Preprocessor:
     def __init__(self):
         self.encoder = _build_text_encoder()
@@ -210,6 +249,9 @@ class Preprocessor:
         ref_lookup: Dict[Tuple[str, int], Dict[str, Any]],
         dataset_name: str = "unknown",
         build_dpo_pairs: bool = True,
+        rebuild_event_features: bool = False,
+        window_summary_channel: str = "action_frequency",
+        annotator: Optional[Any] = None,
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         distill_out: List[Dict[str, Any]] = []
         dpo_out: List[Dict[str, Any]] = []
@@ -232,19 +274,25 @@ class Preprocessor:
             obs_embed = self._encode(obs_text)
             goal_embed = self._encode(goal_text)
 
-            old_stats = _as_list(record.get("global_stats", [0.0] * 5))
-            new_stats = expand_global_stats(old_stats)
-
-            window_summary = _as_list(record.get("window_summary", [0.0] * 128))
+            if rebuild_event_features:
+                window_summary_tensor, global_stats_tensor, action_costs_tensor = rebuild_event_feature_tensors(
+                    ref.get("prior_events", []),
+                    annotator=annotator,
+                    window_summary_channel=window_summary_channel,
+                )
+            else:
+                old_stats = _as_list(record.get("global_stats", [0.0] * 5))
+                global_stats_tensor = self._to_tensor(expand_global_stats(old_stats))
+                window_summary_tensor = self._to_tensor(_as_list(record.get("window_summary", [0.0] * 128)))
+                action_costs_tensor = self._to_tensor(_as_list(record.get("action_costs", [0.0] * 144)))
 
             q_T = _as_list(record.get("q_T", [0.0] * 144))
-            action_costs = _as_list(record.get("action_costs", [0.0] * 144))
 
             features = {
                 "obs_embed": obs_embed,
                 "goal_embed": goal_embed,
-                "window_summary": self._to_tensor(window_summary),
-                "global_stats": self._to_tensor(new_stats),
+                "window_summary": window_summary_tensor,
+                "global_stats": global_stats_tensor,
             }
 
             distill_out.append({
@@ -253,7 +301,7 @@ class Preprocessor:
                 "trajectory_id": tid,
                 "step_idx": step_idx,
                 "q_T": self._to_tensor(q_T),
-                "action_costs": self._to_tensor(action_costs),
+                "action_costs": action_costs_tensor,
                 "teacher_top_actions": record.get("teacher_top_actions", []),
                 "teacher_distribution": record.get("teacher_distribution", []),
                 "rationales_for_logging": record.get("rationales_for_logging", []),
@@ -318,6 +366,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--prefix", default="memcompiler", help="Output file prefix")
     p.add_argument("--dataset-name", default="memcompiler", help="Dataset name for records")
     p.add_argument("--no-dpo", action="store_true", help="Skip building DPO pairs")
+    p.add_argument("--rebuild-event-features", action="store_true", help="Recompute window_summary/global_stats/action_costs from reference trajectories.")
+    p.add_argument("--window-summary-channel", choices=["legacy", "action_frequency"], default="action_frequency")
+    p.add_argument("--phi-backend", choices=["none", "qwen", "api", "vllm"], default="none")
+    p.add_argument("--qwen-model-path", default=None)
+    p.add_argument("--phi-api-base", default=None)
+    p.add_argument("--phi-model-name", default=None)
+    p.add_argument("--phi-max-new-tokens", type=int, default=1024)
+    p.add_argument("--phi-timeout", type=int, default=300)
     return p.parse_args()
 
 
@@ -330,6 +386,9 @@ def main():
     print(f"  reference pol.: {[str(p) for p in args.reference_policy]}")
     print(f"  output dir:     {args.output_dir}")
     print(f"  model cache:    {MODEL_CACHE}")
+    print(f"  rebuild events: {args.rebuild_event_features}")
+    if args.rebuild_event_features:
+        print(f"  phi backend:    {args.phi_backend}")
     print("=" * 60)
 
     ref_lookup = load_reference_policies(args.reference_policy)
@@ -338,6 +397,10 @@ def main():
         sys.exit(1)
 
     preprocessor = Preprocessor()
+    phi_annotator = None
+    if args.rebuild_event_features:
+        phi_annotator, phi_enabled = build_phi_annotator(args)
+        phi_annotator = phi_annotator if phi_enabled else None
 
     all_distill: List[Dict[str, Any]] = []
     all_dpo: List[Dict[str, Any]] = []
@@ -349,6 +412,9 @@ def main():
             ref_lookup,
             dataset_name=args.dataset_name,
             build_dpo_pairs=not args.no_dpo,
+            rebuild_event_features=args.rebuild_event_features,
+            window_summary_channel=args.window_summary_channel,
+            annotator=phi_annotator,
         )
         all_distill.extend(distill_out)
         all_dpo.extend(dpo_out)
