@@ -143,6 +143,7 @@ def load_reference_policies(
                     for prior_idx, prior_step in enumerate(steps[:step_idx]):
                         prior_observation = _first_present(prior_step, ("observation", "o_t", "obs", "state"), "")
                         prior_action = _first_present(prior_step, ("action", "a_t", "env_action"), "")
+                        after_step = steps[prior_idx + 1] if prior_idx + 1 < len(steps) else {}
                         prior_event = {
                             "step_idx": prior_idx,
                             "o_t": prior_observation,
@@ -155,15 +156,15 @@ def load_reference_policies(
                         }
                         if is_mind2web:
                             after_observation = _first_present(
-                                steps[prior_idx + 1] if prior_idx + 1 < len(steps) else {},
+                                after_step,
                                 ("observation", "o_t", "obs", "state"),
                                 "",
                             )
                             prior_event["after_observation"] = after_observation
                             prior_event["mind2web_phi_event"] = build_mind2web_phi_event(
-                                before_observation=prior_observation,
+                                before_observation=prior_step,
                                 action=prior_action,
-                                after_observation=after_observation,
+                                after_observation=after_step or after_observation,
                             )
                         prior_events.append(prior_event)
                     key = (tid, step_idx)

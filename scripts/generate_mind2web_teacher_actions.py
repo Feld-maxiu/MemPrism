@@ -382,9 +382,10 @@ def build_mind2web_teacher_payload(traj: Mapping[str, Any], step_idx: int) -> Di
         expert_raw = first_present(prior_step, ("reference_next_action", "a_ref", "a_t", "action"), None)
         expert_action = canonicalize_action(expert_raw) if expert_raw is not None else None
         prior_observation = str(first_present(prior_step, ("o_t", "observation", "obs", "state"), ""))
+        after_step = steps[prior_idx + 1] if prior_idx + 1 < len(steps) else {}
         after_observation = str(
             first_present(
-                steps[prior_idx + 1] if prior_idx + 1 < len(steps) else {},
+                after_step,
                 ("o_t", "observation", "obs", "state"),
                 "",
             )
@@ -399,9 +400,9 @@ def build_mind2web_teacher_payload(traj: Mapping[str, Any], step_idx: int) -> Di
             "y_t": prior_result,
             "after_observation": after_observation,
             "mind2web_phi_event": build_mind2web_phi_event(
-                before_observation=prior_observation,
+                before_observation=prior_step,
                 action=action_for_phi,
-                after_observation=after_observation,
+                after_observation=after_step or after_observation,
             ),
             "expert_action": expert_action,
             "expert_action_repr": first_present(

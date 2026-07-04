@@ -318,10 +318,9 @@ def test_build_mind2web_teacher_payload_includes_current_reference_and_prior_exp
     assert payload["prior_events"][0]["expert_action"] == {"action_type": "type", "target": "search", "value": "Boston"}
     assert payload["prior_events"][0]["after_observation"] == '{"page":"results"}'
     assert set(payload["prior_events"][0]["mind2web_phi_event"]) == {
-        "before_summary",
+        "before_clean_html",
         "action",
-        "after_summary",
-        "summary_diff",
+        "after_clean_html",
     }
 
 

@@ -102,7 +102,7 @@ def test_diff_mind2web_summaries_reports_key_updates():
     assert delta["updates"]["state_flags.menu_open"]["new"] is False
 
 
-def test_build_mind2web_phi_event_uses_before_action_after_summary_diff():
+def test_build_mind2web_phi_event_uses_before_action_after_clean_html():
     from agent_system.event_stream.mind2web_phi_input import build_mind2web_phi_event
 
     before = _observation_payload()
@@ -125,11 +125,25 @@ def test_build_mind2web_phi_event_uses_before_action_after_summary_diff():
         after_observation=json.dumps(after),
     )
 
-    assert set(event) == {"before_summary", "action", "after_summary", "summary_diff"}
+    assert set(event) == {"before_clean_html", "action", "after_clean_html"}
     assert event["action"] == {"op": "CLICK", "target": "Find Us", "value": None}
-    assert event["before_summary"]["focus_label"] == "Find Us"
-    assert event["after_summary"]["focus_label"] == "Apply"
-    assert "focus_label" in event["summary_diff"]["changed_keys"]
+    assert "Destination Charging" in event["before_clean_html"]
+    assert "Find Us" in event["before_clean_html"]
+    assert "Location Results" in event["after_clean_html"]
+    assert "Apply" in event["after_clean_html"]
+
+
+def test_build_mind2web_phi_event_prefers_direct_cleaned_html():
+    from agent_system.event_stream.mind2web_phi_input import build_mind2web_phi_event
+
+    event = build_mind2web_phi_event(
+        before_observation={"cleaned_html": "<main><button>Search</button></main>"},
+        action={"op": "CLICK", "target": "Search", "value": None},
+        after_observation={"cleaned_html": "<main><section>Results</section></main>"},
+    )
+
+    assert event["before_clean_html"] == "<main><button>Search</button></main>"
+    assert event["after_clean_html"] == "<main><section>Results</section></main>"
 
 
 def test_summary_handles_mind2web_window_artifacts_without_false_dialog():

@@ -23,9 +23,9 @@ def test_mind2web_phi_prompt_uses_fixed_web_delta_keys():
     annotator = EventAnnotator(model_input="prompt", prompt_profile="mind2web")
     prompt = annotator._build_model_prompt(
         RawEvent(
-            o_t='{"summary":"zip field visible"}',
+            o_t='{"html_context":[{"snippet":"<form><input placeholder=\\"Enter zip\\"></form>"}]}',
             a_t='{"action_type":"type","target":"input zip enter zip","value":"60602"}',
-            y_t='{"status":"typed"}',
+            y_t='{"html_context":[{"snippet":"<form><input placeholder=\\"Enter zip\\" value=\\"60602\\"></form>"}]}',
             m_t={"dataset": "mind2web", "entity_hint": "input zip enter zip"},
         )
     )
@@ -38,32 +38,21 @@ def test_mind2web_phi_prompt_uses_fixed_web_delta_keys():
     assert prompt.count("Example ") == 8
     assert "Example 1 EVENT" in prompt
     assert "Example 4 RETURN" in prompt
-    assert '"before_summary":{"surface_state":"form"' in prompt
-    assert '"summary_diff":{"changed_keys"' in prompt
+    assert '"before_clean_html":"<form><input placeholder=' in prompt
+    assert '"after_clean_html":"<form><input placeholder=' in prompt
     event_json = json.loads(prompt.rsplit("EVENT:\n", 1)[1])
-    assert set(event_json) == {"before_summary", "action", "after_summary", "summary_diff"}
+    assert set(event_json) == {"before_clean_html", "action", "after_clean_html"}
     assert event_json["action"] == {"op": "TYPE", "target": "input zip enter zip", "value": "60602"}
+    assert "Enter zip" in event_json["before_clean_html"]
+    assert "60602" in event_json["after_clean_html"]
 
 
-def test_mind2web_phi_prompt_uses_transition_summary_event_when_available():
+def test_mind2web_phi_prompt_uses_clean_html_event_when_available():
     annotator = EventAnnotator(model_input="prompt", prompt_profile="mind2web")
     phi_event = {
-        "before_summary": {
-            "schema": "mind2web_observation_summary.v1",
-            "surface_state": "navigation_header",
-            "focus_label": "Menu",
-        },
+        "before_clean_html": "<header><button>Menu</button></header>",
         "action": {"op": "CLICK", "target": "Menu", "value": None},
-        "after_summary": {
-            "schema": "mind2web_observation_summary.v1",
-            "surface_state": "navigation_menu",
-            "focus_label": "Menu",
-        },
-        "summary_diff": {
-            "schema": "mind2web_summary_delta.v1",
-            "changed_keys": ["surface_state"],
-            "updates": {"surface_state": {"old": "navigation_header", "new": "navigation_menu"}},
-        },
+        "after_clean_html": "<nav><a>Shop</a><a>Support</a></nav>",
     }
     prompt = annotator._build_model_prompt(
         RawEvent(
@@ -75,11 +64,10 @@ def test_mind2web_phi_prompt_uses_transition_summary_event_when_available():
     )
 
     event_json = json.loads(prompt.rsplit("EVENT:\n", 1)[1])
-    assert set(event_json) == {"before_summary", "action", "after_summary", "summary_diff"}
+    assert set(event_json) == {"before_clean_html", "action", "after_clean_html"}
     assert event_json["action"] == {"op": "CLICK", "target": "Menu", "value": None}
-    assert event_json["before_summary"]["surface_state"] == "navigation_header"
-    assert event_json["after_summary"]["surface_state"] == "navigation_menu"
-    assert event_json["summary_diff"]["changed_keys"] == ["surface_state"]
+    assert event_json["before_clean_html"] == "<header><button>Menu</button></header>"
+    assert event_json["after_clean_html"] == "<nav><a>Shop</a><a>Support</a></nav>"
     assert "RAW_BEFORE_SHOULD_NOT_BE_SENT" not in prompt
     assert "RAW_AFTER_SHOULD_NOT_BE_SENT" not in prompt
 

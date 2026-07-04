@@ -569,16 +569,17 @@ def _append_step_to_stream(
         obs_text = json.dumps(obs_text, ensure_ascii=False)
 
     r_t = step.get("r_t")
-    after_observation = step.get("after_observation") or step.get("next_o_t") or step.get("after_o_t")
+    after_observation_raw = step.get("after_observation") or step.get("next_o_t") or step.get("after_o_t")
+    after_observation = after_observation_raw
     if after_observation is not None and not isinstance(after_observation, str):
         after_observation = json.dumps(after_observation, ensure_ascii=False)
 
     phi_event = step.get("mind2web_phi_event")
-    if not is_mind2web_phi_event(phi_event) and after_observation is not None:
+    if not is_mind2web_phi_event(phi_event) and after_observation_raw is not None:
         phi_event = build_mind2web_phi_event(
-            before_observation=obs_text,
+            before_observation=step,
             action=a_t,
-            after_observation=after_observation,
+            after_observation=after_observation_raw,
         )
 
     metadata = {
@@ -618,7 +619,7 @@ def build_event_stream_from_prefix(
     for i in range(step_idx):
         step = dict(steps[i])
         if "after_observation" not in step and i + 1 < len(steps):
-            step["after_observation"] = steps[i + 1].get("o_t") or steps[i + 1].get("observation")
+            step["after_observation"] = steps[i + 1]
         _append_step_to_stream(stream, step, i, annotator=annotator)
 
     return stream

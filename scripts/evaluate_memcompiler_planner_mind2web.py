@@ -31,6 +31,7 @@ from agent_system.environments.env_package.mind2web.replay_env import (  # noqa:
 )
 from agent_system.environments.prompts.mind2web import DEFAULT_ACTION_SCHEMA, SOLVER_SYSTEM_PROMPT  # noqa: E402
 from agent_system.event_stream.event_stream import EventStream  # noqa: E402
+from agent_system.event_stream.mind2web_phi_input import build_mind2web_phi_event  # noqa: E402
 from agent_system.view_compiler.compiler import OpticCompiler  # noqa: E402
 from agent_system.view_compiler.view_types import get_action_by_index, view_action_to_dict  # noqa: E402
 from scripts.evaluate_optical_view_vs_text_mind2web import (  # noqa: E402
@@ -349,6 +350,8 @@ def _append_expert_event(
     observation: str,
     expert_action: str,
     gold_action: Optional[Mapping[str, Any]] = None,
+    before_step: Optional[Mapping[str, Any]] = None,
+    after_step: Optional[Mapping[str, Any]] = None,
     result: str,
     annotator: Optional[Any],
 ) -> None:
@@ -359,11 +362,17 @@ def _append_expert_event(
             "target": expert_action or gold_action.get("ref"),
             "value": gold_action.get("value"),
         }
+    phi_event = build_mind2web_phi_event(
+        before_observation=before_step if before_step is not None else observation,
+        action=action_payload,
+        after_observation=after_step if after_step is not None else result,
+    )
     step = {
         "o_t": observation,
         "a_t": action_payload,
         "y_t": result,
         "after_observation": result,
+        "mind2web_phi_event": phi_event,
         "r_t": 1.0,
         "metadata": {
             "dataset": "mind2web",
@@ -566,6 +575,16 @@ def run_evaluation(
                 response_text = _response_text(result)
                 parsed_action = parse_model_action(response_text)
 
+            before_step_raw = (
+                env.current_steps[step_idx]
+                if 0 <= step_idx < len(env.current_steps)
+                else None
+            )
+            after_step_raw = (
+                env.current_steps[step_idx + 1]
+                if 0 <= step_idx + 1 < len(env.current_steps)
+                else None
+            )
             gold_action = dict(current_info["gold_action"])
             expert_action = _expert_action_for_step(env.current_task or {}, step_idx, gold_action)
             next_observation, reward, done, step_info = env.step(parsed_action)
@@ -584,6 +603,8 @@ def run_evaluation(
                 observation=observation,
                 expert_action=expert_action,
                 gold_action=gold_action,
+                before_step=before_step_raw,
+                after_step=after_step_raw,
                 result=result_observation,
                 annotator=phi_annotator,
             )

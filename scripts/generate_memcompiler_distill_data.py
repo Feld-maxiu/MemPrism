@@ -263,7 +263,7 @@ def event_mapping_to_raw(event: Mapping[str, Any], step_idx: int = 0) -> RawEven
         metadata.setdefault("dataset", "mind2web")
     elif after_observation is not None:
         metadata["mind2web_phi_event"] = build_mind2web_phi_event(
-            before_observation=observation,
+            before_observation=event,
             action=action,
             after_observation=after_observation,
         )
