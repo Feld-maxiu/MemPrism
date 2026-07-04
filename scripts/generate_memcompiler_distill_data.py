@@ -262,9 +262,9 @@ def event_mapping_to_raw(event: Mapping[str, Any], step_idx: int = 0) -> RawEven
     )
 
 
-def build_event_stream(events: Sequence[Mapping[str, Any]]) -> EventStream:
+def build_event_stream(events: Sequence[Mapping[str, Any]], annotator: Optional[EventAnnotator] = None) -> EventStream:
     stream = EventStream(batch_size=1)
-    annotator = EventAnnotator()
+    annotator = annotator or EventAnnotator()
     for i, event in enumerate(events):
         raw = event_mapping_to_raw(event, step_idx=i)
         stream.append(raw, annotator(raw), env_idx=0)

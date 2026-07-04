@@ -26,7 +26,9 @@ and statistics.  This keeps encoder cost O(B) independent of |E_{≤t}|.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import re
 from collections import Counter
 from typing import Any, Dict, List, Optional
 
@@ -223,7 +225,26 @@ class EventWindowSummarizer:
     def _normalize_action_signature(action: Any) -> str:
         if action is None:
             return ""
+        if isinstance(action, dict):
+            for key in ("op", "action_type", "type"):
+                value = action.get(key)
+                if value not in (None, ""):
+                    return " ".join(str(value).strip().lower().split())
         text = str(action).strip().lower()
+        if not text:
+            return ""
+        try:
+            parsed = json.loads(text)
+        except (TypeError, json.JSONDecodeError):
+            parsed = None
+        if isinstance(parsed, dict):
+            for key in ("op", "action_type", "type"):
+                value = parsed.get(key)
+                if value not in (None, ""):
+                    return " ".join(str(value).strip().lower().split())
+        match = re.search(r"\b(click|type|select|hover|press|navigate|scroll|submit)\b", text)
+        if match:
+            return match.group(1)
         return " ".join(text.split())
 
     @staticmethod

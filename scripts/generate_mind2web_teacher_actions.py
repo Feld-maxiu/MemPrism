@@ -155,6 +155,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--decision-stride", type=int, default=1)
     parser.add_argument("--max-steps-per-trajectory", type=int, default=None)
     parser.add_argument("--window-summary-channel", choices=["legacy", "action_frequency"], default="action_frequency")
+    parser.add_argument("--phi-backend", choices=["none", "qwen", "api", "vllm"], default="none")
+    parser.add_argument("--qwen-model-path", default=None, help="Local model path for --phi-backend qwen.")
+    parser.add_argument("--phi-api-base", default=None, help="OpenAI-compatible API base for phi annotation.")
+    parser.add_argument("--phi-model-name", default=None, help="Model name/path for phi annotation.")
+    parser.add_argument("--phi-max-new-tokens", type=int, default=1024)
+    parser.add_argument("--phi-timeout", type=int, default=300)
     parser.add_argument("--offline-reference-only", action="store_true", default=True)
     parser.add_argument("--keep-text", action="store_true")
     parser.add_argument("--resume", action="store_true")
@@ -488,10 +494,22 @@ def build_client(args: argparse.Namespace) -> Optional[OpenAICompatibleChatClien
     )
 
 
-def build_feature_inputs(observation: Any, goal: Any, prior_events: Sequence[Mapping[str, Any]], window_summary_channel: str):
+def build_phi_annotator(args: argparse.Namespace):
+    from scripts.evaluate_optical_view_vs_text_mind2web import _build_phi_annotator
+
+    return _build_phi_annotator(args)
+
+
+def build_feature_inputs(
+    observation: Any,
+    goal: Any,
+    prior_events: Sequence[Mapping[str, Any]],
+    window_summary_channel: str,
+    annotator: Optional[Any] = None,
+):
     from scripts.generate_memcompiler_distill_data import build_event_stream, make_encoder_features, lightweight_structural_action_costs
 
-    stream = build_event_stream([event for event in prior_events if isinstance(event, Mapping)])
+    stream = build_event_stream([event for event in prior_events if isinstance(event, Mapping)], annotator=annotator)
     features = make_encoder_features(
         observation,
         goal,
@@ -576,6 +594,7 @@ def build_teacher_record(
     client: Optional[OpenAICompatibleChatClient],
     target_vlm_spec: Mapping[str, Any],
     args: argparse.Namespace,
+    phi_annotator: Optional[Any] = None,
 ) -> Dict[str, Any]:
     from agent_system.view_compiler.view_types import view_action_to_dict
     from agent_system.view_planner.training.teacher import (
@@ -598,6 +617,7 @@ def build_teacher_record(
         goal=payload["goal"],
         prior_events=payload.get("prior_events", []),
         window_summary_channel=args.window_summary_channel,
+        annotator=phi_annotator,
     )
     teacher_dist = call_view_teacher(client, payload, target_vlm_spec, args)
 
@@ -617,6 +637,7 @@ def build_teacher_record(
         "reference_next_action": dict(reference),
         "dataset_name": args.output.stem,
         "teacher_prompt_version": "mind2web_summary_stepb_v1",
+        "phi_backend": getattr(args, "phi_backend", "none"),
     }
     if args.keep_text:
         record.update(
@@ -647,6 +668,9 @@ def save_output(path: Path, records: Sequence[Mapping[str, Any]], args: argparse
         "preset": args.preset,
         "model": resolve_api_config(args)["model"],
         "base_url": resolve_api_config(args)["base_url"],
+        "phi_backend": getattr(args, "phi_backend", "none"),
+        "phi_api_base": getattr(args, "phi_api_base", None),
+        "phi_model_name": getattr(args, "phi_model_name", None),
         "top_k": args.top_k,
         "num_records": len(records),
         "dataset_name": path.stem,
@@ -721,6 +745,8 @@ def main() -> int:
     random.seed(args.seed)
     target_vlm_spec = json.loads(args.target_vlm_spec)
     client = build_client(args)
+    phi_annotator, phi_enabled = build_phi_annotator(args)
+    phi_annotator = phi_annotator if phi_enabled else None
 
     raw_records = load_json_records(args.input)
     payloads = expand_payloads(raw_records, args)
@@ -740,6 +766,8 @@ def main() -> int:
                 "resolved_base_url": resolve_api_config(args)["base_url"],
                 "mock": args.mock,
                 "api_concurrency": args.api_concurrency,
+                "phi_backend": args.phi_backend,
+                "phi_enabled": bool(phi_enabled),
             },
             ensure_ascii=False,
             indent=2,
@@ -751,7 +779,7 @@ def main() -> int:
         if not args.mock and args.api_concurrency > 1:
             with ThreadPoolExecutor(max_workers=args.api_concurrency, thread_name_prefix="mind2web-teacher") as executor:
                 records_iter = executor.map(
-                    lambda payload: build_teacher_record(payload, client, target_vlm_spec, args),
+                    lambda payload: build_teacher_record(payload, client, target_vlm_spec, args, phi_annotator=phi_annotator),
                     pending,
                 )
                 for idx, record in enumerate(records_iter, start=1):
@@ -764,7 +792,7 @@ def main() -> int:
                         print(f"saved {len(output_records)} records -> {args.output}")
         else:
             for idx, payload in enumerate(pending, start=1):
-                record = build_teacher_record(payload, client, target_vlm_spec, args)
+                record = build_teacher_record(payload, client, target_vlm_spec, args, phi_annotator=phi_annotator)
                 output_records.append(record)
                 new_records.append(record)
                 if idx % args.save_every == 0:

@@ -267,6 +267,36 @@ class TestEncoder:
         expected = torch.tensor([0.5, 0.25, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=torch.float32)
         assert torch.allclose(summary[:8], expected)
 
+    def test_event_window_summarizer_action_frequency_uses_action_op_when_available(self):
+        stream = EventStream(batch_size=1)
+        actions = [
+            '{"op":"CLICK","ref":"e1"}',
+            '{"action_type":"click","target":"submit"}',
+            '{"type":"TYPE","value":"Boston"}',
+            "CLICK: Submit",
+        ]
+        for idx, action in enumerate(actions):
+            raw = RawEvent(
+                o_t=f"obs_{idx}",
+                a_t=action,
+                y_t=f"result_{idx}",
+                r_t=0.0,
+            )
+            se = StructuredEvent(
+                time=float(idx),
+                entity=f"entity_{idx}",
+                act_type="other",
+                outcome_type=OutcomeType.NO_OBSERVED_CHANGE,
+                delta_s=[],
+            )
+            stream.append(raw, se, env_idx=0)
+
+        summarizer = EventWindowSummarizer(window_size=8, output_dim=128, channel="action_frequency")
+        summary = summarizer.summarize(stream, env_idx=0)
+
+        expected = torch.tensor([0.75, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=torch.float32)
+        assert torch.allclose(summary[:8], expected)
+
     def test_event_window_summarizer_legacy_channel_uses_structured_action_types(self):
         stream = EventStream(batch_size=1)
         for idx, action in enumerate(["look", "open drawer 1", "inventory", "look"]):

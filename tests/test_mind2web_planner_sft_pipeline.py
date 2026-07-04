@@ -154,6 +154,46 @@ def test_generate_mind2web_teacher_actions_deepseek_preset_defaults_to_chat(monk
     assert mod.resolve_api_config(args)["model"] == "deepseek-chat"
 
 
+def test_generate_mind2web_teacher_feature_inputs_accept_phi_annotator():
+    import scripts.generate_mind2web_teacher_actions as mod
+    from agent_system.event_stream.events import OutcomeType, StateDiff, StructuredEvent
+
+    class FakePhiAnnotator:
+        def __init__(self):
+            self.calls = 0
+
+        def __call__(self, raw):
+            self.calls += 1
+            return StructuredEvent(
+                time=float(raw.m_t.get("timestamp", 0.0)),
+                entity="submit_button",
+                act_type="click",
+                outcome_type=OutcomeType.STATE_UPDATE,
+                delta_s=[StateDiff(key="page_state", old_value=None, new_value="submitted")],
+            )
+
+    annotator = FakePhiAnnotator()
+
+    stream, features, _ = mod.build_feature_inputs(
+        observation='{"page":"results"}',
+        goal="Submit the search",
+        prior_events=[
+            {
+                "o_t": '{"page":"search"}',
+                "a_t": '{"op":"CLICK","ref":"e1"}',
+                "y_t": '{"page":"results"}',
+            }
+        ],
+        window_summary_channel="action_frequency",
+        annotator=annotator,
+    )
+
+    _, structured_events = stream.get_env_stream(0)
+    assert annotator.calls == 1
+    assert structured_events[0].entity == "submit_button"
+    assert features["global_stats"][1].item() == pytest.approx(1.0)
+
+
 def test_run_mind2web_distill_pipeline_supports_preprocess_and_offline_reference(monkeypatch):
     import scripts.run_mind2web_distill_pipeline as mod
 
