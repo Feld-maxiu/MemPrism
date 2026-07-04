@@ -44,8 +44,14 @@ def _extract_action_payload(text: str) -> str:
     return json_match.group(0) if json_match else ""
 
 
+def _extract_action_op_hint(text: str) -> str:
+    match = re.search(r"\bAction\s*:\s*(CLICK|TYPE|SELECT)\b", text, flags=re.IGNORECASE)
+    return str(match.group(1)).strip().upper() if match else ""
+
+
 def parse_model_action(text: str) -> Optional[Dict[str, Any]]:
-    payload = _extract_action_payload(str(text or ""))
+    text = str(text or "")
+    payload = _extract_action_payload(text)
     if not payload:
         return None
     try:
@@ -55,7 +61,7 @@ def parse_model_action(text: str) -> Optional[Dict[str, Any]]:
     if not isinstance(parsed, Mapping):
         return None
 
-    op = str(parsed.get("op") or "").strip().upper()
+    op = str(parsed.get("op") or _extract_action_op_hint(text) or "").strip().upper()
     ref = str(parsed.get("ref") or "").strip().lower()
     if op not in VALID_OPS:
         return None

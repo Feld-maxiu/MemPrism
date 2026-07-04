@@ -88,6 +88,16 @@ def test_parse_model_action_accepts_tagged_and_bare_json():
     assert bare == {"op": "CLICK", "ref": "e2", "value": None}
 
 
+def test_parse_model_action_accepts_action_prefix_json():
+    from agent_system.environments.env_package.mind2web.replay_env import parse_model_action
+
+    inline = parse_model_action('Reasoning text.\n\nAction: CLICK {"ref":"e12"}')
+    multiline = parse_model_action('Action: CLICK\n{"ref":"e318","value":null}')
+
+    assert inline == {"op": "CLICK", "ref": "e12", "value": None}
+    assert multiline == {"op": "CLICK", "ref": "e318", "value": None}
+
+
 def test_parse_model_action_rejects_unknown_op_and_bad_ref():
     from agent_system.environments.env_package.mind2web.replay_env import parse_model_action
 
