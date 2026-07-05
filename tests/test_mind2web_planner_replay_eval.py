@@ -46,25 +46,27 @@ def test_mind2web_planner_prompt_keeps_recent_trace_in_text():
         },
     )
 
-    assert "Recent expert trace (text only" in prompt
-    assert "this trace is not rendered into the attached image" in prompt
-    assert "It does not contain a RecentTrace panel" in prompt
+    assert "Recent expert trace:" in prompt
+    assert "this trace is not rendered into the attached image" not in prompt
+    assert "Attached image:" not in prompt
+    assert "planner-selected optical view" not in prompt
     assert "Step 0:" in prompt
     assert "Step 1:" in prompt
     assert 'expert_action: TYPE: Search flights -> "Boston"' in prompt
     assert '[ref=e1]' in prompt
+    assert "planner_view_action:" not in prompt
 
 
 def test_mind2web_planner_messages_attach_image_without_moving_trace_to_image():
     from scripts.evaluate_memcompiler_planner_mind2web import build_task_messages
 
-    prompt = "Recent expert trace (text only; this trace is not rendered into the attached image):\nStep 0"
+    prompt = "Recent expert trace:\nStep 0"
     messages = build_task_messages(prompt, "abc123")
 
     assert messages[0]["role"] == "system"
     content = messages[1]["content"]
     assert isinstance(content, list)
-    assert content[0] == {"type": "text", "text": prompt}
+    assert content[0] == {"type": "text", "text": f"<image>\n{prompt}"}
     assert content[1]["type"] == "image_url"
     assert content[1]["image_url"]["url"] == "data:image/png;base64,abc123"
 

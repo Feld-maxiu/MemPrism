@@ -280,7 +280,6 @@ def build_task_prompt_text(
 ) -> str:
     previous_actions = _previous_expert_actions(expert_history, history_length)
     recent_trace = format_recent_expert_trace(expert_history, recent_trace_steps)
-    view_action_text = json.dumps(dict(view_action), ensure_ascii=False)
     return (
         f"[Step {int(step_idx)}]\n"
         f"Current task:\n{str(goal or '').strip() or 'Unknown task'}\n\n"
@@ -288,12 +287,8 @@ def build_task_prompt_text(
         f"{str(observation or '').strip()}\n\n"
         "Previous expert actions:\n"
         f"{previous_actions}\n\n"
-        "Recent expert trace (text only; this trace is not rendered into the attached image):\n"
+        "Recent expert trace:\n"
         f"{recent_trace}\n\n"
-        "Attached image:\n"
-        "The image is one MemCompiler planner-selected optical view rendered from prior expert events only. "
-        "It does not contain a RecentTrace panel. Use it as auxiliary history, but choose a ref from the current page snapshot above.\n"
-        f"planner_view_action: {view_action_text}\n\n"
         "Action format:\n"
         f"{DEFAULT_ACTION_SCHEMA}\n"
     ).strip()
@@ -302,7 +297,7 @@ def build_task_prompt_text(
 def build_task_messages(prompt_text: str, image_b64: Optional[str]) -> List[Dict[str, Any]]:
     if image_b64:
         content: Any = [
-            {"type": "text", "text": prompt_text},
+            {"type": "text", "text": f"<image>\n{prompt_text}"},
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image_b64}"}},
         ]
     else:
