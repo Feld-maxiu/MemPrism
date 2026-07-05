@@ -364,7 +364,7 @@ class EventAnnotator:
             if re.search(r"\b(exception|traceback|crash|fatal|segfault|abort|killed)\b",
                          result_text, re.IGNORECASE):
                 return OutcomeType.EXCEPTION
-            return OutcomeType.NO_OBSERVED_CHANGE
+            return OutcomeType.STATE_UPDATE
 
         candidates = [
             self._normalize(raw.y_t),
@@ -732,15 +732,11 @@ class EventAnnotator:
         allowed_keys = ", ".join(MIND2WEB_DELTA_KEYS)
 
         return (
-            "You are phi, a structured event annotator for Mind2Web web-agent trajectories.\n"
-            "Extract the semantic state slot changed by the current web action by comparing rule-cleaned before/after HTML. Return JSON only.\n"
+            "You are phi, a delta extractor for Mind2Web web-agent trajectories.\n"
+            "Extract only semantic state deltas caused by the current web action by comparing rule-cleaned before/after HTML. Return JSON only.\n"
             "Return Schema:\n"
             "{\n"
-            '  "entity": "stable semantic slot, not a DOM ref or backend_node_id",\n'
-            '  "act_type": "click|type|select|navigate|submit|other",\n'
-            '  "outcome_type": "state_update|no_observed_change|exception",\n'
-            '  "delta_s": [{"key": "one fixed key", "new_value": "new state value"}, ...],\n'
-            '  "tags": []\n'
+            '  "delta_s": [{"key": "one fixed key", "new_value": "new state value"}, ...]\n'
             "}\n"
             f"Allowed delta_s.key values: {allowed_keys}.\n"
             "Key meanings:\n"
@@ -752,40 +748,38 @@ class EventAnnotator:
             "- workflow_state: task/process stage changed, such as order, submit, continue, checkout, or form progress.\n"
             "Rules:\n"
             "1. Use only the allowed delta_s.key values. Never invent a new key.\n"
-            "2. entity must name the concrete state slot, such as zip, range, site_menu, location_suggestion, gift_card_recipient_email, search_results, or checkout_flow.\n"
-            "3. entity should not be a raw ref, backend_node_id, bounding box, or generic UI role like button/link/textbox unless that is truly the stable slot.\n"
-            "4. The EVENT contains before_clean_html, action, and after_clean_html. Compare after_clean_html against before_clean_html using the action as the causal hint.\n"
-            "5. Do not output unchanged keys. Do not output empty new_value for unchanged state.\n"
-            "6. For TYPE actions, usually use key=field_value with entity equal to the field slot and new_value equal to the typed value.\n"
-            "7. For SELECT, checkbox, radio, or clicked suggestion actions, usually use key=choice_value.\n"
-            "8. For menu/dialog/dropdown open or close, use key=overlay_state.\n"
-            "9. For navigation/content transitions, use key=page_state; add result_state only when a result/list/candidate set changed.\n"
-            "10. If there is no observable state change, use outcome_type=no_observed_change and delta_s=[].\n"
+            "2. The EVENT contains before_clean_html, action, and after_clean_html. Compare after_clean_html against before_clean_html using the action as the causal hint.\n"
+            "3. Do not output unchanged keys. Do not output empty new_value for unchanged state.\n"
+            "4. For TYPE actions, usually use key=field_value and new_value equal to the typed value.\n"
+            "5. For SELECT, checkbox, radio, or clicked suggestion actions, usually use key=choice_value.\n"
+            "6. For menu/dialog/dropdown open or close, use key=overlay_state.\n"
+            "7. For navigation/content transitions, use key=page_state; add result_state only when a result/list/candidate set changed.\n"
+            "8. If no specific semantic delta is observable, return delta_s=[]. Do not classify the outcome.\n"
             "Examples:\n"
             "Example 1 EVENT:\n"
             "{\"before_clean_html\":\"<form><input placeholder=\\\"Enter zip\\\"></form>\","
             "\"action\":{\"op\":\"TYPE\",\"target\":\"input zip enter zip\",\"value\":\"60602\"},"
             "\"after_clean_html\":\"<form><input placeholder=\\\"Enter zip\\\" value=\\\"60602\\\"></form>\"}\n"
             "Example 1 RETURN:\n"
-            "{\"entity\":\"zip\",\"act_type\":\"type\",\"outcome_type\":\"state_update\",\"delta_s\":[{\"key\":\"field_value\",\"new_value\":\"60602\"}],\"tags\":[]}\n"
+            "{\"delta_s\":[{\"key\":\"field_value\",\"new_value\":\"60602\"}]}\n"
             "Example 2 EVENT:\n"
             "{\"before_clean_html\":\"<form><select name=\\\"range\\\"><option>25 miles</option><option>50 miles</option></select></form>\","
             "\"action\":{\"op\":\"SELECT\",\"target\":\"select range\",\"value\":\"50 miles\"},"
             "\"after_clean_html\":\"<form><select name=\\\"range\\\"><option>25 miles</option><option selected>50 miles</option></select></form>\"}\n"
             "Example 2 RETURN:\n"
-            "{\"entity\":\"range\",\"act_type\":\"select\",\"outcome_type\":\"state_update\",\"delta_s\":[{\"key\":\"choice_value\",\"new_value\":\"50 miles\"}],\"tags\":[]}\n"
+            "{\"delta_s\":[{\"key\":\"choice_value\",\"new_value\":\"50 miles\"}]}\n"
             "Example 3 EVENT:\n"
             "{\"before_clean_html\":\"<header><button title=\\\"Menu\\\">Menu</button></header>\","
             "\"action\":{\"op\":\"CLICK\",\"target\":\"button Menu\",\"value\":null},"
             "\"after_clean_html\":\"<header><button title=\\\"Menu\\\">Menu</button><nav><a>Shop</a><a>Support</a></nav></header>\"}\n"
             "Example 3 RETURN:\n"
-            "{\"entity\":\"site_menu\",\"act_type\":\"click\",\"outcome_type\":\"state_update\",\"delta_s\":[{\"key\":\"overlay_state\",\"new_value\":\"open\"}],\"tags\":[]}\n"
+            "{\"delta_s\":[{\"key\":\"overlay_state\",\"new_value\":\"open\"}]}\n"
             "Example 4 EVENT:\n"
             "{\"before_clean_html\":\"<main><a title=\\\"View Inventory\\\">View Inventory</a></main>\","
             "\"action\":{\"op\":\"CLICK\",\"target\":\"a View Inventory\",\"value\":null},"
             "\"after_clean_html\":\"<main><form><input placeholder=\\\"zip\\\"><select name=\\\"range\\\"></select><button>Search</button></form></main>\"}\n"
             "Example 4 RETURN:\n"
-            "{\"entity\":\"inventory_results\",\"act_type\":\"click\",\"outcome_type\":\"state_update\",\"delta_s\":[{\"key\":\"page_state\",\"new_value\":\"inventory search form\"},{\"key\":\"result_state\",\"new_value\":\"inventory filters visible\"}],\"tags\":[]}\n"
+            "{\"delta_s\":[{\"key\":\"page_state\",\"new_value\":\"inventory search form\"},{\"key\":\"result_state\",\"new_value\":\"inventory filters visible\"}]}\n"
             f"EVENT:\n{event_json}"
         )
 
@@ -822,7 +816,8 @@ class EventAnnotator:
         has_entity = any(k in data for k in ("entity",))
         has_action = any(k in data for k in ("act_type", "action_type"))
         has_outcome = any(k in data for k in ("outcome_type", "outcome"))
-        if not (has_entity or has_action or has_outcome):
+        has_delta = any(k in data for k in ("delta_s", "deltas"))
+        if not (has_entity or has_action or has_outcome or has_delta):
             return None
 
         entity = str(data.get("entity") or "unknown").strip() or "unknown"
@@ -987,24 +982,30 @@ class EventAnnotator:
         )
         has_explicit_action = raw.m_t.get("action_type") not in (None, "")
 
-        if has_explicit_entity and rule_se.entity != "unknown" and self._prompt_profile != "mind2web":
+        mind2web_profile = self._prompt_profile == "mind2web"
+
+        if mind2web_profile:
+            entity = rule_se.entity
+        elif has_explicit_entity and rule_se.entity != "unknown":
             entity = rule_se.entity
         else:
             entity = model_se.entity if model_se.entity and model_se.entity != "unknown" else rule_se.entity
 
-        if has_explicit_action and rule_se.act_type != "other":
+        if mind2web_profile:
+            act_type = rule_se.act_type
+        elif has_explicit_action and rule_se.act_type != "other":
             act_type = rule_se.act_type
         else:
             act_type = model_se.act_type if model_se.act_type != "other" else rule_se.act_type
 
-        outcome = model_se.outcome_type or rule_se.outcome_type
+        outcome = rule_se.outcome_type if mind2web_profile else (model_se.outcome_type or rule_se.outcome_type)
 
         hard_outcome = self._classify_outcome(raw)
         if hard_outcome == OutcomeType.EXCEPTION:
             outcome = hard_outcome
 
         model_delta_candidates = model_se.delta_s
-        if self._prompt_profile == "mind2web":
+        if mind2web_profile:
             model_delta_candidates = self._filter_mind2web_deltas(model_delta_candidates)
         model_deltas = self._filter_effective_deltas(raw, model_delta_candidates)
         rule_deltas = self._filter_effective_deltas(raw, rule_se.delta_s)
@@ -1026,7 +1027,7 @@ class EventAnnotator:
         structural_prefixes = ("entity:", "act:", "outcome:")
         tags = self._sanitize_tags(
             {
-                t for t in (set(model_se.tags) | set(rule_se.tags))
+                t for t in ((set() if mind2web_profile else set(model_se.tags)) | set(rule_se.tags))
                 if not str(t).startswith(structural_prefixes)
             }
         )

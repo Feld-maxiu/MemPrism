@@ -164,7 +164,7 @@ def extract_global_stats(
     start = max(0, n - window)
     total = 0
     exceptions = 0
-    changes = 0
+    state_updates = 0
     entities: set = set()
     recent_entity = ""
     exception_streak = 0
@@ -179,7 +179,6 @@ def extract_global_stats(
             continue
 
         outcome_type = getattr(se, "outcome_type", None)
-        has_delta = bool(getattr(se, "delta_s", None))
         entity = getattr(se, "entity", None)
 
         if outcome_type == OutcomeType.EXCEPTION:
@@ -188,13 +187,13 @@ def extract_global_stats(
         else:
             exception_streak = 0
 
+        if outcome_type == OutcomeType.STATE_UPDATE:
+            state_updates += 1
+
         if outcome_type == OutcomeType.NO_OBSERVED_CHANGE:
             no_change_streak += 1
         else:
             no_change_streak = 0
-
-        if has_delta:
-            changes += 1
 
         if entity:
             entities.add(entity)
@@ -203,13 +202,13 @@ def extract_global_stats(
     total_float = float(max(total, 1))
     return {
         "failure_ratio": exceptions / total_float,
-        "state_change_ratio": changes / total_float,
+        "state_change_ratio": state_updates / total_float,
         "unique_entities_norm": min(len(entities) / total_float, 1.0),
         "total_steps_norm": min(total / window, 1.0),
         "recent_entity_hash": _stable_unit_hash(recent_entity),
         "recent_exception_streak": min(exception_streak / total_float, 1.0),
         "recent_no_change_streak": min(no_change_streak / total_float, 1.0),
-        "recent_state_update_density": changes / total_float,
+        "recent_state_update_density": state_updates / total_float,
     }
 
 

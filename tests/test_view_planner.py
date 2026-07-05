@@ -219,6 +219,28 @@ class TestEncoder:
         assert 0.0 <= stats["failure_ratio"] <= 1.0
         assert 0.0 <= stats["recent_entity_hash"] <= 1.0 or -1.0 <= stats["recent_entity_hash"] <= 1.0
 
+    def test_extract_global_stats_counts_state_update_outcome_without_delta(self):
+        stream = EventStream(batch_size=1)
+        raw = RawEvent(
+            o_t="before",
+            a_t="click continue",
+            y_t="after",
+            m_t={"dataset": "mind2web"},
+        )
+        structured = StructuredEvent(
+            time=0.0,
+            entity="continue",
+            act_type="click",
+            outcome_type=OutcomeType.STATE_UPDATE,
+            delta_s=[],
+        )
+        stream.append(raw, structured, env_idx=0)
+
+        stats = extract_global_stats(stream, env_idx=0)
+
+        assert stats["state_change_ratio"] == 1.0
+        assert stats["recent_state_update_density"] == 1.0
+
     def test_extract_global_stats_is_deterministic(self, populated_stream):
         stats_1 = extract_global_stats(populated_stream, env_idx=0)
         stats_2 = extract_global_stats(populated_stream, env_idx=0)

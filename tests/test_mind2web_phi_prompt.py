@@ -1,7 +1,7 @@
 import json
 
 from agent_system.event_stream.annotator import EventAnnotator, MIND2WEB_DELTA_KEYS
-from agent_system.event_stream.events import RawEvent
+from agent_system.event_stream.events import OutcomeType, RawEvent
 
 
 def test_default_phi_prompt_keeps_alfworld_style_delta_guidance():
@@ -35,6 +35,7 @@ def test_mind2web_phi_prompt_uses_fixed_web_delta_keys():
     for key in MIND2WEB_DELTA_KEYS:
         assert key in prompt
     assert "Never invent a new key" in prompt
+    assert "outcome_type" not in prompt
     assert prompt.count("Example ") == 8
     assert "Example 1 EVENT" in prompt
     assert "Example 4 RETURN" in prompt
@@ -72,13 +73,26 @@ def test_mind2web_phi_prompt_uses_clean_html_event_when_available():
     assert "RAW_AFTER_SHOULD_NOT_BE_SENT" not in prompt
 
 
-def test_mind2web_phi_profile_prefers_model_entity_and_filters_delta_keys():
+def test_mind2web_rule_profile_defaults_expert_step_to_state_update():
+    annotator = EventAnnotator()
+
+    structured = annotator(
+        RawEvent(
+            o_t='{"summary":"zip field visible"}',
+            a_t='{"action_type":"type","target":"input zip enter zip","value":"60602"}',
+            y_t='{"status":"typed"}',
+            m_t={"dataset": "mind2web", "entity_hint": "input zip enter zip"},
+        )
+    )
+
+    assert structured.outcome_type == OutcomeType.STATE_UPDATE
+
+
+def test_mind2web_phi_profile_uses_rule_outcome_and_filters_delta_keys():
     def model_fn(_prompt):
         return json.dumps(
             {
-                "entity": "zip",
-                "act_type": "type",
-                "outcome_type": "state_update",
+                "outcome_type": "no_observed_change",
                 "delta_s": [
                     {"key": "field_value", "new_value": "60602"},
                     {"key": "freeform_zip_key", "new_value": "60602"},
@@ -102,7 +116,39 @@ def test_mind2web_phi_profile_prefers_model_entity_and_filters_delta_keys():
             y_t='{"status":"typed"}',
             m_t={"dataset": "mind2web", "entity_hint": "input zip enter zip"},
         )
+        )
+
+    assert structured.outcome_type == OutcomeType.STATE_UPDATE
+    assert [(sd.key, sd.new_value) for sd in structured.delta_s] == [("field_value", "60602")]
+
+
+def test_mind2web_phi_profile_accepts_delta_only_response():
+    def model_fn(_prompt):
+        return json.dumps(
+            {
+                "delta_s": [
+                    {"key": "page_state", "new_value": "inventory search form"},
+                ],
+            }
+        )
+
+    annotator = EventAnnotator(
+        model_fn=model_fn,
+        model_first=True,
+        model_input="prompt",
+        prompt_profile="mind2web",
     )
 
-    assert structured.entity == "zip"
-    assert [(sd.key, sd.new_value) for sd in structured.delta_s] == [("field_value", "60602")]
+    structured = annotator(
+        RawEvent(
+            o_t='{"summary":"inventory link visible"}',
+            a_t='{"action_type":"click","target":"View Inventory","value":null}',
+            y_t='{"status":"inventory form visible"}',
+            m_t={"dataset": "mind2web", "entity_hint": "View Inventory"},
+        )
+    )
+
+    assert structured.outcome_type == OutcomeType.STATE_UPDATE
+    assert [(sd.key, sd.new_value) for sd in structured.delta_s] == [
+        ("page_state", "inventory search form")
+    ]

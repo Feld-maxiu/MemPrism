@@ -241,7 +241,11 @@ class EventStream:
         if structured is not None:
             validated_deltas, has_change = self._validate_deltas(structured, raw, env_idx)
             structured.delta_s = validated_deltas
-            if structured.outcome_type != OutcomeType.EXCEPTION:
+            preserve_state_update = (
+                str(raw.m_t.get("dataset", "")).lower() == "mind2web"
+                and structured.outcome_type == OutcomeType.STATE_UPDATE
+            )
+            if structured.outcome_type != OutcomeType.EXCEPTION and not preserve_state_update:
                 structured.outcome_type = (
                     OutcomeType.STATE_UPDATE if has_change
                     else OutcomeType.NO_OBSERVED_CHANGE
