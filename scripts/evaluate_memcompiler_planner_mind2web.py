@@ -251,20 +251,10 @@ def format_recent_expert_trace(history: Sequence[Mapping[str, Any]], recent_trac
                     f"Step {step_idx}:",
                     f"observation: {_truncate(item.get('observation'), 2200)}",
                     f"expert_action: {_truncate(item.get('expert_action'), 600)}",
-                    f"next_observation: {_truncate(item.get('result'), 1200)}",
                 ]
             )
         )
     return "\n\n".join(blocks)
-
-
-def _previous_expert_actions(history: Sequence[Mapping[str, Any]], history_length: int) -> str:
-    if history_length <= 0:
-        return "(none)"
-    recent = list(history)[-history_length:]
-    if not recent:
-        return "(none)"
-    return "\n".join(str(item.get("expert_action") or "").strip() for item in recent if str(item.get("expert_action") or "").strip()) or "(none)"
 
 
 def build_task_prompt_text(
@@ -278,15 +268,12 @@ def build_task_prompt_text(
     recent_trace_steps: int,
     view_action: Mapping[str, Any],
 ) -> str:
-    previous_actions = _previous_expert_actions(expert_history, history_length)
     recent_trace = format_recent_expert_trace(expert_history, recent_trace_steps)
     return (
         f"[Step {int(step_idx)}]\n"
         f"Current task:\n{str(goal or '').strip() or 'Unknown task'}\n\n"
         f"Current page snapshot (source={str(html_field or 'unknown').strip() or 'unknown'}):\n"
         f"{str(observation or '').strip()}\n\n"
-        "Previous expert actions:\n"
-        f"{previous_actions}\n\n"
         "Recent expert trace:\n"
         f"{recent_trace}\n\n"
         "Action format:\n"

@@ -47,12 +47,14 @@ def test_mind2web_planner_prompt_keeps_recent_trace_in_text():
     )
 
     assert "Recent expert trace:" in prompt
+    assert "Previous expert actions:" not in prompt
     assert "this trace is not rendered into the attached image" not in prompt
     assert "Attached image:" not in prompt
     assert "planner-selected optical view" not in prompt
     assert "Step 0:" in prompt
     assert "Step 1:" in prompt
     assert 'expert_action: TYPE: Search flights -> "Boston"' in prompt
+    assert "next_observation:" not in prompt
     assert '[ref=e1]' in prompt
     assert "planner_view_action:" not in prompt
 
