@@ -78,13 +78,11 @@ class DependencyChainRenderer(BaseRenderer):
 
     def _history_summary(self, entry: Dict[str, Any]) -> str:
         step = display_step_label(entry.get("step", "-"))
-        entity = entry.get("entity", "unknown")
         action = entry.get("action_label") or entry.get("act_type", "-")
         outcome = outcome_label(entry.get("outcome_type", "-"), entry.get("tags", []))
         changes = self._format_changes(entry.get("delta_keys", []))
         return (
             f"Step {step} | "
-            f"entity: {entity} | "
             f"action: {action} | "
             f"outcome: {outcome} | "
             f"changes: {changes}"
@@ -109,13 +107,12 @@ class DependencyChainRenderer(BaseRenderer):
     ) -> List[List[str]]:
         action = entry.get("action_label") or entry.get("act_type", "-")
         step = display_step_label(entry.get("step", "-"))
-        entity = entry.get("entity", "unknown")
         outcome = outcome_label(entry.get("outcome_type", "-"), entry.get("tags", []))
         changes = self._format_changes(entry.get("delta_keys", []), limit=3)
         raw_lines = [
             self._truncate_lines(wrap_text(measure, action, font, max_width), 2),
             self._truncate_lines(
-                wrap_text(measure, f"Step {step} | entity {entity} | outcome {outcome}", font, max_width),
+                wrap_text(measure, f"Step {step} | outcome {outcome}", font, max_width),
                 2,
             ),
             self._truncate_lines(wrap_text(measure, f"Changes: {changes}", font, max_width), 2),

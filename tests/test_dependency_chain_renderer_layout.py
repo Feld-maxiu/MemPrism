@@ -65,8 +65,9 @@ def test_dependency_chain_renderer_uses_compact_history_with_expanded_anchor():
     assert img.info["dependency_chain_footer_keys"] == ["chain_length"]
     assert img.info["dependency_chain_history_row_style"] == "temporal_trace_summary"
     assert img.info["dependency_chain_history_summary_example"].startswith(
-        "Step 1 | entity: mug 1 | action: examine mug 1"
+        "Step 1 | action: examine mug 1"
     )
+    assert "entity:" not in img.info["dependency_chain_history_summary_example"]
     assert "linked_previous" not in img.info["dependency_chain_history_summary_example"]
 
 
@@ -96,3 +97,4 @@ def test_dependency_chain_renderer_anchor_changes_line_uses_colon_and_arrow_form
     )
 
     assert any("Changes: agent:held_object->mug 1" in " ".join(block) for block in lines)
+    assert not any("entity" in " ".join(block).lower() for block in lines)
