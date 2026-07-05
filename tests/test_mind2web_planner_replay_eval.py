@@ -73,6 +73,20 @@ def test_mind2web_planner_messages_attach_image_without_moving_trace_to_image():
     assert content[1]["image_url"]["url"] == "data:image/png;base64,abc123"
 
 
+def test_mind2web_planner_expert_action_strips_action_repr_suffix():
+    from scripts.evaluate_memcompiler_planner_mind2web import _expert_action_for_step
+
+    task = {
+        "action_reprs": [
+            "[div] New York City, NY -> CLICK",
+            "[textbox] Where -> TYPE: New York",
+        ]
+    }
+
+    assert _expert_action_for_step(task, 0, {"op": "CLICK", "value": None}) == "[div] New York City, NY"
+    assert _expert_action_for_step(task, 1, {"op": "TYPE", "value": "New York"}) == "[textbox] Where"
+
+
 def test_mind2web_planner_metrics_include_step_action_accuracy():
     from scripts.evaluate_memcompiler_planner_mind2web import _metrics
 

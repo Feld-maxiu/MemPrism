@@ -314,10 +314,21 @@ def _gold_mock_action(info: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
+_ACTION_REPR_SUFFIX_RE = re.compile(
+    r"\s*->\s*(?:CLICK|TYPE|SELECT|HOVER|PRESS|NAVIGATE|SUBMIT|SCROLL|ENTER)(?:\s*:.*)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _strip_action_repr_suffix(action_repr: str) -> str:
+    text = str(action_repr or "").strip()
+    return _ACTION_REPR_SUFFIX_RE.sub("", text).strip()
+
+
 def _expert_action_for_step(task: Mapping[str, Any], step_idx: int, gold_action: Mapping[str, Any]) -> str:
     action_reprs = task.get("action_reprs") or []
     if step_idx < len(action_reprs) and str(action_reprs[step_idx]).strip():
-        return str(action_reprs[step_idx]).strip()
+        return _strip_action_repr_suffix(str(action_reprs[step_idx]))
     payload = {
         "op": str(gold_action.get("op") or "CLICK").upper(),
         "value": gold_action.get("value"),
