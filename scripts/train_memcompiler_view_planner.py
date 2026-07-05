@@ -61,6 +61,7 @@ from agent_system.view_planner.training.teacher import (  # noqa: E402
     normalize_teacher_distribution,
     teacher_distribution_to_dense,
 )
+from scripts.train_eval_selection import d1_effective_val_ratio, select_d1_eval_loaders  # noqa: E402
 
 ENCODER_KEYS = ("obs_embed", "goal_embed", "window_summary", "global_stats")
 FEATURE_MODES = ("auto", "encoder", "z")
@@ -984,7 +985,7 @@ def main() -> None:
     try:
         if args.stage in {"d1", "both"}:
             d1_dataset = DistillationRecordDataset(distill_records, feature_mode=run_feature_mode)
-            d1_train, d1_val = split_train_val(d1_dataset, args.val_ratio, args.seed)
+            d1_train, d1_val = split_train_val(d1_dataset, d1_effective_val_ratio(args), args.seed)
             d1_loader, d1_sampler = make_loader(d1_train, args.batch_size, distributed, True, args.num_workers)
             d1_val_loader, _ = make_loader(d1_val, args.batch_size, distributed, False, args.num_workers) if d1_val is not None else (None, None)
             if is_rank0(rank):
@@ -1002,8 +1003,9 @@ def main() -> None:
                 if d1_scheduler is not None:
                     d1_scheduler.step()
                 val_metrics = evaluate_d1(model, d1_val_loader, device, args)
-                full_eval_metrics = evaluate_d1(model, d1_loader, device, args) if d1_val_loader is None and args.eval_on_train else {}
-                dist_metrics = selected_axis_distribution(model, d1_val_loader or d1_loader, device)
+                full_eval_loader, selected_eval_loader = select_d1_eval_loaders(d1_loader, d1_val_loader, args)
+                full_eval_metrics = evaluate_d1(model, full_eval_loader, device, args)
+                dist_metrics = selected_axis_distribution(model, selected_eval_loader, device)
                 epoch_metrics = {
                     **{f"d1/train/{key}": value for key, value in train_metrics.items()},
                     **{f"d1/val/{key}": value for key, value in val_metrics.items()},
