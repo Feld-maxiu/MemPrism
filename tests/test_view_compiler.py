@@ -215,6 +215,34 @@ class TestExtractorsV3:
         assert len(result.entries) == len(sample_events)
         assert {"step", "entity", "act_type", "outcome_type", "delta_keys"}.issubset(result.entries[0])
 
+    def test_temporal_trace_keeps_empty_mind2web_steps_as_state_update(self):
+        alfworld_event = StructuredEvent(
+            time=0.0,
+            entity="drawer",
+            act_type="click",
+            outcome_type=OutcomeType.STATE_UPDATE,
+            delta_s=[],
+            tags=[],
+        )
+        mind2web_event = StructuredEvent(
+            time=1.0,
+            entity="search_button",
+            act_type="click",
+            outcome_type=OutcomeType.STATE_UPDATE,
+            delta_s=[],
+            tags=[],
+        )
+        mind2web_event.dataset = "mind2web"
+        mind2web_event.interaction_delta = True
+
+        result = TemporalTraceExtractor().extract(
+            [alfworld_event, mind2web_event],
+            Granularity.FINE,
+        )
+
+        assert result.entries[0]["outcome_type"] == "no_observed_change"
+        assert result.entries[1]["outcome_type"] == "state_update"
+
     def test_action_effect_groups_attempts(self, sample_events):
         result = ActionEffectExtractor().extract(sample_events, Granularity.MEDIUM)
         assert result.view_type == "action_effect"

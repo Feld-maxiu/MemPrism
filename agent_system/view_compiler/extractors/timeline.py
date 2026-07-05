@@ -34,6 +34,10 @@ class TemporalTraceExtractor(BaseExtractor):
 
     view_type = "temporal_trace"
 
+    def _is_mind2web_event(self, ev: Any) -> bool:
+        dataset = str(self._safe_get(ev, "dataset", "") or "").strip().lower()
+        return dataset == "mind2web" or bool(self._safe_get(ev, "interaction_delta", False))
+
     def extract(
         self,
         events: List[Any],
@@ -68,8 +72,9 @@ class TemporalTraceExtractor(BaseExtractor):
             # Repeated new_value for the same key is hidden here, but the
             # underlying delta_s remains unchanged for other views.
             delta_s = self._safe_get(ev, "delta_s", [])
+            is_mind2web_event = self._is_mind2web_event(ev)
             if not delta_s:
-                rec["outcome_type"] = "no_observed_change"
+                rec["outcome_type"] = "state_update" if is_mind2web_event else "no_observed_change"
             else:
                 for sd in delta_s:
                     key = self._safe_get(sd, "key", "")
@@ -90,7 +95,7 @@ class TemporalTraceExtractor(BaseExtractor):
                     else:
                         rec["delta_keys"].append(key)
                 if not rec["delta_keys"]:
-                    rec["outcome_type"] = "no_observed_change"
+                    rec["outcome_type"] = "state_update" if is_mind2web_event else "no_observed_change"
                 else:
                     rec["outcome_type"] = "state_update"
             records.append(rec)
