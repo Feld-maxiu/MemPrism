@@ -35,6 +35,10 @@ from .base import (
     _get_font,
     display_step_label,
 )
+from .layout_primitives import (
+    multimodal_font,
+    resize_to_fit,
+)
 from ..extractors.base import IntermediateStruct
 
 
@@ -132,8 +136,14 @@ class EntityStateRenderer(BaseRenderer):
         if not entries:
             return self._empty_view(BaseRenderer._empty_message(data, "No state changes to show."))
 
-        grouped: Dict[str, Dict[str, Any]] = defaultdict(
-            lambda: {"pairs": [], "latest_step": 0}
+        multimodal = bool(data.entity_images)
+        grouped: Dict[Any, Dict[str, Any]] = defaultdict(
+            lambda: {
+                "pairs": [],
+                "latest_step": 0,
+                "latest_entity": "",
+                "key": "",
+            }
         )
         max_step = 0
 
@@ -144,16 +154,26 @@ class EntityStateRenderer(BaseRenderer):
 
         for entry in sorted_entries:
             key = str(entry.get("key", "?") or "?")
+            entity = str(entry.get("entity", "") or "").strip()
+            group_key: Any = (
+                (" ".join(entity.lower().split()), key)
+                if multimodal
+                else key
+            )
             step = int(entry.get("step", 0) or 0)
             new_value = entry.get("new_value")
-            bucket = grouped[key]
+            bucket = grouped[group_key]
+            bucket["key"] = key
             if new_value not in (None, ""):
                 bucket["pairs"].append((step, str(new_value)))
+            if step >= bucket["latest_step"] and entity:
+                bucket["latest_entity"] = entity
             bucket["latest_step"] = max(bucket["latest_step"], step)
             max_step = max(max_step, step)
 
         row_entries: List[Dict[str, Any]] = []
-        for key, bucket in sorted(grouped.items()):
+        for group_key, bucket in sorted(grouped.items()):
+            key = bucket["key"] if multimodal else group_key
             pairs = bucket["pairs"]
             if pairs:
                 value_parts = [
@@ -170,6 +190,7 @@ class EntityStateRenderer(BaseRenderer):
                     "value_text": value_text,
                     "latest_step": bucket["latest_step"],
                     "change_count": len(pairs),
+                    "entity": bucket["latest_entity"],
                 }
             )
 
@@ -177,20 +198,44 @@ class EntityStateRenderer(BaseRenderer):
         if len(row_entries) > self.max_rows:
             row_entries = row_entries[-self.max_rows:]
 
-        canvas_w = self.default_width
+        canvas_w = 760 if multimodal else self.default_width
         col_gap = 12
-        cols = 2 if len(row_entries) > 6 else 1
+        cols = 1 if multimodal else (2 if len(row_entries) > 6 else 1)
         col_w = (canvas_w - self.default_padding * 2 - col_gap * (cols - 1)) // cols
 
         measure_draw = ImageDraw.Draw(Image.new("RGB", (canvas_w, 1), (255, 255, 255)))
-        font = _get_font(17)
+        font = multimodal_font(22) if multimodal else _get_font(17)
         line_h = _line_height(measure_draw, font)
 
         row_layouts: List[Dict[str, Any]] = []
         for row in row_entries:
-            text = f"{row['label']}: {row['value_text']}"
-            lines = _wrap_text(measure_draw, text, font, col_w - 22)
-            height = max(48, 12 + len(lines) * line_h)
+            ent_img = None
+            entity_key = " ".join(str(row.get("entity", "")).lower().split())
+            raw = data.entity_images.get(entity_key) or data.entity_images.get(row["key"])
+            if raw is not None:
+                max_image_w = min(150, col_w // 3) if multimodal else min(110, col_w // 3)
+                max_image_h = 92 if multimodal else 70
+                ent_img = resize_to_fit(raw, max_image_w, max_image_h)
+
+            if multimodal:
+                entity_name = str(row.get("entity") or "Unknown entity").strip()
+                text = f"{entity_name}\n{row['label']}: {row['value_text']}"
+            else:
+                text = f"{row['label']}: {row['value_text']}"
+            if multimodal:
+                image_reserve = ent_img.width + 18 if ent_img else 0
+                text_w = col_w - 28 - image_reserve
+            else:
+                text_w = col_w - 22 - (ent_img.width + 8 if ent_img else 0)
+            lines = _wrap_text(measure_draw, text, font, text_w)
+            if multimodal:
+                text_h = len(lines) * line_h
+                img_h = ent_img.height if ent_img else 0
+                height = max(64, max(text_h, img_h) + 16)
+            else:
+                text_h = 12 + len(lines) * line_h
+                img_h = ent_img.height + 8 if ent_img else 0
+                height = max(48, max(text_h, img_h))
             row_layouts.append(
                 {
                     **row,
@@ -198,6 +243,7 @@ class EntityStateRenderer(BaseRenderer):
                     "height": height,
                     "multi_value": row["change_count"] > 1,
                     "is_latest": row["latest_step"] == max_step,
+                    "ent_img": ent_img,
                 }
             )
 
@@ -205,7 +251,8 @@ class EntityStateRenderer(BaseRenderer):
         for idx in range(0, len(row_layouts), cols):
             rows_h += max(item["height"] for item in row_layouts[idx:idx + cols]) + 8
 
-        total_h = self.header_height + rows_h + self.default_padding + 24
+        footer_h = 0 if multimodal else 24
+        total_h = self.header_height + rows_h + self.default_padding + footer_h
         draw, img = self._make_canvas(canvas_w, total_h)
         y = self._draw_header(draw, "", data.labels, canvas_w)
 
@@ -225,14 +272,31 @@ class EntityStateRenderer(BaseRenderer):
                 )
                 accent = COLOR_SUCCESS if item["multi_value"] or item["is_latest"] else COLOR_STATE_TABLE
                 draw.rectangle([(x, y), (x + 5, y + row_h)], fill=accent)
-                text_y = y + 8
+
+                tx = x + (14 if multimodal else 12)
+                if item["ent_img"] is not None and not multimodal:
+                    image_y = y + (row_h - item["ent_img"].height) // 2
+                    img.paste(item["ent_img"], (tx, image_y))
+                    tx += item["ent_img"].width + 8
+
+                text_block_h = len(item["lines"]) * line_h
+                text_y = (
+                    y + (row_h - text_block_h) // 2
+                    if multimodal
+                    else y + 8
+                )
                 for line in item["lines"]:
-                    draw.text((x + 12, text_y), line, fill=COLOR_TEXT, font=font)
+                    draw.text((tx, text_y), line, fill=COLOR_TEXT, font=font)
                     text_y += line_h
+                if item["ent_img"] is not None and multimodal:
+                    image_x = x + col_w - item["ent_img"].width - 10
+                    image_y = y + (row_h - item["ent_img"].height) // 2
+                    img.paste(item["ent_img"], (image_x, image_y))
                 x += col_w + col_gap
             y += row_h + 8
 
-        self._draw_footer(draw, data, canvas_w, y + 4)
+        if not multimodal:
+            self._draw_footer(draw, data, canvas_w, y + 4)
         img.info["state_table_band_count"] = 0
         img.info["state_table_max_width"] = canvas_w
         img.info["state_table_steps_per_band"] = max(1, len(row_layouts))

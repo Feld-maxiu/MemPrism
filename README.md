@@ -1,0 +1,472 @@
+# MemCompiler
+
+MemCompiler is an adaptive optical-memory system for long-horizon embodied
+agents. It converts raw interaction history into structured events, selects a
+task-conditioned memory view, and renders that view as a compact image for a
+vision-language policy.
+
+This README documents the public **ALFRED training** and **EB-ALFRED
+evaluation** pipeline. It does not describe the inherited AgentOCR benchmark
+recipes.
+
+## Method at a glance
+
+```text
+ALFRED observation + action + environment feedback
+                         |
+                         v
+              synchronized RawEvent snapshot
+                         |
+                         v
+       Phi stage 1: action, entity, state deltas
+                         |
+                         v
+       Phi stage 2: grounding boxes for candidates
+                         |
+                         v
+                    EventStream
+                         |
+                         v
+       learned view policy selects 1 of 144 views
+                         |
+                         v
+               view compiler + renderer
+                         |
+                         v
+         compact memory image -> task VLM -> action
+```
+
+The released ALFRED configuration uses:
+
+- **Qwen2.5-VL-7B-Instruct** as the task policy;
+- **Qwen3.5-2B** as the two-stage event annotator, Phi;
+- **all-MiniLM-L6-v2** for planner text features;
+- a 144-action view space:
+  `4 view types x 3 time windows x 4 outcome filters x 3 granularities`.
+
+The four view types are `TemporalTrace`, `ActionEffect`, `EntityState`, and
+`DependencyChain`. Rendering is deliberately deterministic:
+
+- TemporalTrace and DependencyChain show changes as
+  `changes: key->new value`, without entity names or old values in that field.
+- EntityState groups history by entity and shows
+  `key: value(step a)->value(step b)->value(step c)`.
+- An explicit environment failure marks the event as an exception and forces
+  an empty delta. A visually unchanged but successful action is not treated as
+  a failure.
+
+Phi is called twice per event. Stage 1 extracts semantic fields and sparse
+`{"key": ..., "new_value": ...}` deltas. Stage 2 receives only validated,
+event-related entity candidates and predicts their boxes in the current RGB
+frame. This separation prevents free-form visual detections from changing the
+semantic event.
+
+## Repository layout
+
+```text
+agent_system/
+  environments/env_package/eb_alfred/  EB-ALFRED planner and evaluator
+  event_stream/                         raw/structured events and Phi
+  view_compiler/                        extractors and optical renderers
+  view_planner/                         144-action view policy and training
+configs/alfred/
+  paper.env.example                     paths and paper configuration
+  artifacts.example.json                model/checkpoint provenance
+requirements/
+  alfred-sim.txt                        tested simulator overlay
+  alfred-server.txt                     tested SGLang server overlay
+scripts/alfred/
+  doctor.sh                             preflight checks
+  smoke_test.sh                         one-task evaluation
+  evaluate.sh                           full EB-ALFRED evaluation
+  prepare_checkpoint.sh                 optional alpha=0.5 calibration
+  train_grpo.sh                         official ALFRED GRPO
+third_party/embodiedbench/
+  setup.sh                              pinned checkout + patch installer
+  alfred_sync.patch                     required simulator/evaluator fixes
+```
+
+## Benchmarks and data
+
+Two related datasets are used for different purposes:
+
+| Purpose | Source | Split used here |
+| --- | --- | --- |
+| GRPO training | official ALFRED repository | `train`, 21,023 annotations |
+| evaluation | EmbodiedBench EB-ALFRED | `base`, `common_sense`, `complex_instruction`; 50 tasks each |
+
+The training path needs only ALFRED trajectory JSON files, not the 17 GB
+ResNet feature archive. The evaluation reported by this repository is the
+150-task EB-ALFRED benchmark; it is not an ALFRED leaderboard submission.
+
+## Pinned external code
+
+For the reference pipeline, use:
+
+| Component | Revision |
+| --- | --- |
+| EmbodiedBench | `9be4e980e9cd6bcb38373cd4aab7c32724bdd401` plus `third_party/embodiedbench/alfred_sync.patch` |
+| official ALFRED | `f91f4c0c96c7a29f33d0557f86b0a21035379b3b` |
+| task model | `Qwen/Qwen2.5-VL-7B-Instruct` |
+| Phi model | `Qwen/Qwen3.5-2B` |
+| planner text model | `sentence-transformers/all-MiniLM-L6-v2` |
+
+The EmbodiedBench patch is required. It supplies post-action RGB/metadata
+synchronization, stale-`find` frame refresh, corresponding-frame image saves,
+independent X screens, forced no-op rendering, and bounded `find`/`put`
+attempts. The installer refuses to change a dirty checkout.
+
+## Requirements
+
+The reference system was tested on Linux with 8 H200 GPUs and NVIDIA driver
+580.126.20. Full evaluation and the paper GRPO configuration assume eight
+independent X screens. Smaller runs can use one worker and one screen.
+
+Two Python environments are intentional because AI2-THOR 2.1.0 requires an
+older simulator stack than current SGLang:
+
+| Environment | Tested core versions | Role |
+| --- | --- | --- |
+| simulator | Python 3.9.20, Torch 2.4.0, AI2-THOR 2.1.0, NumPy 1.26.4, Transformers 4.57.6 | Unity, rollout workers, planner update |
+| server | Python 3.12, Torch 2.11.0, SGLang 0.5.14, Transformers 5.8.1 | Qwen OpenAI-compatible endpoints |
+
+Do not install ALFRED's historical Torch 1.1 requirements into the simulator
+environment.
+
+## Installation
+
+### 1. Clone and pin the three repositories
+
+Clone this repository, enter it, and define its root:
+
+```bash
+export MEMCOMPILER_ROOT=$(pwd)
+export EMBODIEDBENCH_ROOT=$(dirname "$MEMCOMPILER_ROOT")/EmbodiedBench
+export ALFRED_ROOT=$(dirname "$MEMCOMPILER_ROOT")/alfred
+```
+
+Create the pinned and patched EmbodiedBench checkout:
+
+```bash
+bash third_party/embodiedbench/setup.sh "$EMBODIEDBENCH_ROOT"
+```
+
+Clone official ALFRED and download the JSON-only training data:
+
+```bash
+git clone https://github.com/askforalfred/alfred.git "$ALFRED_ROOT"
+git -C "$ALFRED_ROOT" checkout f91f4c0c96c7a29f33d0557f86b0a21035379b3b
+(
+  cd "$ALFRED_ROOT/data"
+  bash download_data.sh json
+)
+```
+
+Download EB-ALFRED for evaluation:
+
+```bash
+git lfs install
+git clone https://huggingface.co/datasets/EmbodiedBench/EB-ALFRED \
+  "$EMBODIEDBENCH_ROOT/EB-ALFRED"
+mv "$EMBODIEDBENCH_ROOT/EB-ALFRED" \
+  "$EMBODIEDBENCH_ROOT/embodiedbench/envs/eb_alfred/data/json_2.1.0"
+```
+
+### 2. Create the simulator environment
+
+EmbodiedBench provides the base Python 3.9 environment:
+
+```bash
+conda env create -f "$EMBODIEDBENCH_ROOT/conda_envs/environment.yaml"
+conda run -n embench python -m pip install -e "$EMBODIEDBENCH_ROOT"
+conda run -n embench python -m pip install \
+  -r "$MEMCOMPILER_ROOT/requirements/alfred-sim.txt"
+```
+
+The launchers add both repositories to `PYTHONPATH`, so installing
+MemCompiler's inherited full veRL dependency set is not required for ALFRED
+rollouts.
+
+### 3. Create the model-server environment
+
+Install a CUDA-compatible Torch build for the machine, followed by the tested
+server overlay:
+
+```bash
+conda create -n memcompiler-server python=3.12 -y
+conda run -n memcompiler-server python -m pip install \
+  -r "$MEMCOMPILER_ROOT/requirements/alfred-server.txt"
+```
+
+SGLang accepts the Hugging Face model IDs in the example config directly. For
+offline runs, download the models first and replace `MODEL_PATH` and
+`PHI_MODEL_PATH` with their local directories.
+
+### 4. Install the released view-policy checkpoint
+
+Place the released alpha=0.5 checkpoint at:
+
+```text
+artifacts/alfred/alpha_0p5/final.pt
+```
+
+Verify it before use:
+
+```bash
+echo "dcd72208ba88f9e0b283c53030cddea05eb987dd6d0fe07cc319f153fc22b6f1  artifacts/alfred/alpha_0p5/final.pt" \
+  | sha256sum -c -
+```
+
+The complete provenance record is
+`configs/alfred/artifacts.example.json`. A release should distribute the
+checkpoint separately rather than committing the 52 MB binary to Git.
+
+### 5. Configure paths
+
+```bash
+cp configs/alfred/paper.env.example configs/alfred/paper.env
+$EDITOR configs/alfred/paper.env
+```
+
+At minimum, set `MEMCOMPILER_ROOT`, `EMBODIEDBENCH_ROOT`, `ALFRED_ROOT`,
+`EMBENCH_PY`, `MEMCOMPILER_PY`, and the three checkpoint paths.
+
+Run the preflight:
+
+```bash
+bash scripts/alfred/doctor.sh configs/alfred/paper.env
+```
+
+## Headless Unity
+
+Start Xorg in a dedicated tmux window. The pinned EmbodiedBench script creates
+one screen per NVIDIA GPU:
+
+```bash
+tmux new -s memcompiler-x
+conda run -n embench python \
+  -m embodiedbench.envs.eb_alfred.scripts.startx 1
+```
+
+Detach with `Ctrl-b d`. On an eight-GPU node, workers use `:1.0` through
+`:1.7`. Never assign the same screen to concurrent Unity workers.
+
+## Quick start
+
+Run a one-task smoke test first:
+
+```bash
+bash scripts/alfred/smoke_test.sh configs/alfred/paper.env
+```
+
+The smoke test uses `base`, one worker, one display, and a 0.02 sampling ratio.
+It starts both SGLang servers when `START_SERVER=1` and
+`START_PHI_SERVER=1`.
+
+Then run the complete 150-task evaluation:
+
+```bash
+bash scripts/alfred/evaluate.sh configs/alfred/paper.env
+```
+
+To attach to servers that are already running on the configured ports, set:
+
+```bash
+START_SERVER=0 START_PHI_SERVER=0 \
+  bash scripts/alfred/evaluate.sh configs/alfred/paper.env
+```
+
+Evaluation results are written to:
+
+```text
+running/eb_alfred/<model>_<experiment>/
+  worker_<id>/<subset>/
+    images/
+    memcompiler_views/episode_<id>/
+    structured_events/*.jsonl
+    results/
+  results/summary.json
+```
+
+Result merging is idempotent: an existing merged episode list and summary are
+replaced from the current worker outputs.
+
+## Reproducing the alpha=0.5 checkpoint
+
+This optional step requires the alpha=1 source checkpoint and teacher
+distillation tensor recorded in the artifact manifest. Set
+`SOURCE_CHECKPOINT` and `DISTILL_DATA` in `configs/alfred/paper.env`, then run:
+
+```bash
+bash scripts/alfred/prepare_checkpoint.sh configs/alfred/paper.env
+```
+
+For teacher distributions `q_T`, calibration applies:
+
+```text
+q_mean = mean(normalize(q_T))
+bias += (1 - alpha) * centered(log(q_mean))
+```
+
+The released candidate uses `alpha=0.5` and 2,041 teacher records. It retains
+half of the inverse uniform-prior correction that had made the alpha=1 policy
+nearly uniform.
+
+## GRPO training on official ALFRED
+
+Validate the official ALFRED data layout without starting Unity:
+
+```bash
+EMBODIEDBENCH_ROOT="$EMBODIEDBENCH_ROOT" \
+  "$EMBENCH_PY" scripts/train_grpo_planner_eb_alfred.py \
+  --alfred-root "$ALFRED_ROOT" \
+  --validate-data-only \
+  --validate-records 10
+```
+
+The paper configuration is:
+
+| Parameter | Value |
+| --- | ---: |
+| task groups per iteration | 8 |
+| trajectories per group | 16 |
+| trajectories per iteration | 128 |
+| rollout workers | 8 |
+| maximum environment steps | 30 |
+| maximum planner attempts | 60 |
+| reward | `success + 0.2 * progress` |
+| learning rate | `3e-6` |
+| KL coefficient | `0.2` |
+| entropy coefficient | `0.0` |
+| clipping epsilon | `0.2` |
+| update batch size | 512 |
+| precision | BF16 |
+| rollout temperature | 1.0 |
+| seed | 7 |
+| validation | all 150 EB-ALFRED tasks every 10 iterations |
+
+Launch training:
+
+```bash
+bash scripts/alfred/train_grpo.sh configs/alfred/paper.env
+```
+
+GPU assignment in the example config is task model GPU 0, Phi GPU 1, and
+planner update GPU 2. The eight Unity workers use screens `:1.0` to `:1.7`.
+
+GRPO compares the 16 rewards within each task group. A constant-reward group
+has zero advantage and does not update the optimizer. Checkpoints include the
+policy, optimizer, fixed-reference hash, iteration, best validation score, and
+Python/NumPy/Torch RNG states.
+
+To resume, keep the same `OUTPUT_DIR` and set:
+
+```bash
+RESUME_CHECKPOINT=/path/to/grpo_iter_20.pt
+```
+
+in the config or environment before launching. The trainer checks the
+reference-checkpoint hash and restores RNG state unless explicitly disabled.
+
+Enable W&B in `configs/alfred/paper.env`:
+
+```bash
+WANDB=1
+WANDB_ENTITY=your-entity
+WANDB_PROJECT=memcompiler-alfred-grpo
+WANDB_NAME=alfred-grpo-alpha0p5
+```
+
+Log in once with the server or simulator environment:
+
+```bash
+"$MEMCOMPILER_PY" -m wandb login
+```
+
+Training writes `metrics.jsonl`, public rollout JSONL, worker progress/log
+files, validation summaries, and `grpo_iter_<n>.pt` under `OUTPUT_DIR`.
+
+## Reference checkpoint result
+
+Before GRPO, the released alpha=0.5 checkpoint was evaluated on all 150
+EB-ALFRED tasks:
+
+| Metric | Value |
+| --- | ---: |
+| task success | 0.2067 |
+| task progress | 0.2889 |
+| invalid-action ratio | 0.2424 |
+
+These numbers are a pipeline sanity reference, not a promise of bitwise
+identity across GPU drivers or model-server versions.
+
+## Tests
+
+Run the ALFRED regression suite in the simulator environment:
+
+```bash
+export EMBODIEDBENCH_ROOT=/path/to/EmbodiedBench
+python -m pytest -q \
+  tests/test_eb_alfred_action_parser.py \
+  tests/test_eb_alfred_parallel_eval.py \
+  tests/test_multimodal_view_alignment.py \
+  tests/test_alfred_grpo_training.py \
+  tests/test_alfred_grpo_update_invariants.py \
+  tests/test_alfred_view_policy_recalibration.py
+```
+
+The release baseline is **46 passed**.
+
+Static launcher checks:
+
+```bash
+bash -n scripts/alfred/*.sh
+bash -n scripts/run_eb_alfred_memcompiler_planner.sh
+python -m compileall -q \
+  agent_system/environments/env_package/eb_alfred \
+  scripts/train_grpo_planner_eb_alfred.py \
+  scripts/recalibrate_alfred_view_policy.py
+```
+
+## Troubleshooting
+
+**Phi returns valid semantics but no boxes.** Check that the stage-2 candidate
+is visible in the current post-action RGB frame. Rejected boxes and coordinate
+diagnostics are recorded with each structured event.
+
+**Two workers show the same or stale frame.** Confirm that the EmbodiedBench
+patch is applied and that `WORKER_DISPLAYS` contains one unique screen per
+active worker. `doctor.sh` verifies the patch; the evaluator rejects duplicate
+screen assignments.
+
+**A failed action changes EntityState.** The environment feedback must contain
+an explicit failure signal. With `ENV_FEEDBACK=1`, explicit failures become
+exceptions and their deltas are cleared before memory compilation.
+
+**A server port is already occupied.** Either stop that process or set
+`START_SERVER=0`/`START_PHI_SERVER=0` and point `SERVER_PORT` and
+`PHI_SERVER_PORT` to compatible OpenAI endpoints.
+
+**Training performs no update.** Inspect `train/constant_group_rate` and
+`train/nonzero_advantage_rate`. GRPO intentionally skips a group when all 16
+rollouts receive the same reward.
+
+**AI2-THOR fails to start.** Confirm Xorg is still running, `DISPLAY` points to
+the assigned screen, NVIDIA OpenGL libraries are available, and no other
+worker is using that screen.
+
+## Acknowledgements
+
+MemCompiler was developed from
+[AgentOCR](https://github.com/langfengQ/AgentOCR), which itself builds on
+[verl-agent](https://github.com/langfengQ/verl-agent) and
+[veRL](https://github.com/volcengine/verl). The ALFRED pipeline uses
+[EmbodiedBench](https://github.com/EmbodiedBench/EmbodiedBench),
+[ALFRED](https://github.com/askforalfred/alfred), AI2-THOR, Qwen, SGLang, and
+Sentence Transformers. Their licenses and model terms remain applicable.
+
+## License
+
+This repository is distributed under the Apache License 2.0. See `LICENSE`
+and `Notice.txt`. External repositories, datasets, and model weights are not
+relicensed by this project.

@@ -243,6 +243,31 @@ class TestExtractorsV3:
         assert result.entries[0]["outcome_type"] == "no_observed_change"
         assert result.entries[1]["outcome_type"] == "state_update"
 
+    def test_temporal_trace_changes_use_key_and_new_value_only(self):
+        event = StructuredEvent(
+            time=0.0,
+            entity="faucet",
+            act_type="toggle",
+            outcome_type=OutcomeType.STATE_UPDATE,
+            delta_s=[
+                StateDiff(
+                    key="faucet.toggled",
+                    old_value=False,
+                    new_value=True,
+                )
+            ],
+            tags=[],
+        )
+
+        result = TemporalTraceExtractor().extract(
+            [event],
+            Granularity.FINE,
+        )
+
+        assert result.entries[0]["delta_keys"] == ["toggled->True"]
+        assert "faucet" not in result.entries[0]["delta_keys"][0]
+        assert "False" not in result.entries[0]["delta_keys"][0]
+
     def test_action_effect_groups_attempts(self, sample_events):
         result = ActionEffectExtractor().extract(sample_events, Granularity.MEDIUM)
         assert result.view_type == "action_effect"
@@ -268,9 +293,56 @@ class TestExtractorsV3:
         assert all("new_value" in entry for entry in result.entries)
         assert all("old_value" not in entry for entry in result.entries)
         assert any(
-            entry["object"] == "agent" and entry["attribute"] == "held_object"
+            entry["entity"] == "drawer 1"
+            and entry["key"] == "held_object"
+            and entry["new_value"] == "cd 1"
             for entry in result.entries
         )
+        assert any(
+            entry["entity"] == "drawer 1"
+            and entry["key"] == "state"
+            and entry["new_value"] == "open"
+            for entry in result.entries
+        )
+
+    def test_entity_state_tracks_entity_key_sequence_with_agent_state(self):
+        events = [
+            StructuredEvent(
+                time=0.0,
+                entity="ladle",
+                act_type="pick up",
+                outcome_type=OutcomeType.STATE_UPDATE,
+                delta_s=[
+                    StateDiff(key="held_object", new_value="ladle"),
+                    StateDiff(key="ladle", new_value="be held"),
+                ],
+            ),
+            StructuredEvent(
+                time=1.0,
+                entity="ladle",
+                act_type="put down",
+                outcome_type=OutcomeType.STATE_UPDATE,
+                delta_s=[
+                    StateDiff(key="held_object", new_value="none"),
+                    StateDiff(key="ladle", new_value="on table"),
+                ],
+            ),
+        ]
+
+        result = EntityStateExtractor().extract(events, Granularity.FINE)
+        entity_values = [
+            entry["new_value"]
+            for entry in result.entries
+            if entry["entity"] == "ladle" and entry["key"] == "ladle"
+        ]
+        held_values = [
+            entry["new_value"]
+            for entry in result.entries
+            if entry["entity"] == "ladle" and entry["key"] == "held_object"
+        ]
+
+        assert entity_values == ["be held", "on table"]
+        assert held_values == ["ladle", "none"]
 
     def test_dependency_chain_has_anchor_and_previous_links(self, sample_events):
         result = DependencyChainExtractor().extract(sample_events, Granularity.FINE, task_goal="open cabinet")

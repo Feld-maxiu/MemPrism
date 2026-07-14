@@ -91,6 +91,7 @@ setup(
     package_data={
         "": ["version/*"],
         "verl": ["trainer/config/*.yaml"],
+        "agent_system": ["environments/env_package/eb_alfred/config/*.json"],
     },
     include_package_data=True,
     long_description=long_description,

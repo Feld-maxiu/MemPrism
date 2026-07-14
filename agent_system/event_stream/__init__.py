@@ -43,6 +43,7 @@ Quick start::
 """
 
 from .events import (
+    EntityBBox,
     OutcomeType,
     RawEvent,
     StateDiff,
@@ -59,6 +60,7 @@ from .annotator import (
 
 __all__ = [
     # Events
+    "EntityBBox",
     "RawEvent",
     "StructuredEvent",
     "StateDiff",

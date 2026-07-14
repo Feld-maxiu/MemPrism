@@ -5,3 +5,10 @@ Copyright 2023-2024 Bytedance Ltd. and/or its affiliates
 Additional modifications and contributions:
 
 Copyright 2025 Nanyang Technological University (NTU), Singapore and the verl-agent (GiGPO) team.
+
+This repository was developed from the AgentOCR codebase:
+https://github.com/langfengQ/AgentOCR
+
+AgentOCR is distributed under the Apache License 2.0. MemCompiler contains
+substantial new ALFRED integration, memory compilation, view planning, and
+reinforcement-learning code; see the repository history for those changes.

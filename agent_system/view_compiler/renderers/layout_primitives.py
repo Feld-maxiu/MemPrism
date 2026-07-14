@@ -23,9 +23,17 @@ These utilities are shared across all five view-type renderers.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import List, Optional, Tuple
 
-from PIL import ImageDraw
+from PIL import Image, ImageDraw, ImageFont
+
+
+def resize_to_fit(img: Image.Image, max_width: int, max_height: int) -> Image.Image:
+    """Scale an image proportionally into a bounding box."""
+    ratio = min(max_width / img.width, max_height / img.height)
+    size = (max(1, int(img.width * ratio)), max(1, int(img.height * ratio)))
+    return img.resize(size, Image.LANCZOS)
 
 from .base import (
     COLOR_BORDER,
@@ -36,6 +44,20 @@ from .base import (
     _get_font,
     truncate_middle,
 )
+
+
+@lru_cache(maxsize=8)
+def multimodal_font(size: int) -> ImageFont.FreeTypeFont:
+    """Load a scalable font without changing the legacy text renderer font."""
+    for path in (
+        "/usr/share/fonts/truetype/ubuntu/UbuntuSans[wdth,wght].ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ):
+        try:
+            return ImageFont.truetype(path, size)
+        except (IOError, OSError):
+            continue
+    return _get_font(size)
 
 
 def draw_table(

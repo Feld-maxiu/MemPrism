@@ -30,12 +30,14 @@ Key design constraint (Section 2.2):
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from .events import (
+    EntityBBox,
     OutcomeType,
     RawEvent,
     StateDiff,
@@ -238,12 +240,20 @@ class EventAnnotator:
         prompt_profile: str = "default",
         invalid_log_path: Optional[str] = None,
         invalid_log_limit: int = 50,
+        multimodal_model_fn: Optional[Callable[..., Any]] = None,
+        bbox_coordinate_space: str = "absolute_pixels",
     ):
         if model_input not in {"raw", "prompt"}:
             raise ValueError("model_input must be either 'raw' or 'prompt'")
         if prompt_profile not in {"default", "mind2web"}:
             raise ValueError("prompt_profile must be either 'default' or 'mind2web'")
+        if bbox_coordinate_space not in {"absolute_pixels", "normalized_1000"}:
+            raise ValueError(
+                "bbox_coordinate_space must be absolute_pixels or normalized_1000"
+            )
         self._model_fn = model_fn
+        self._multimodal_model_fn = multimodal_model_fn
+        self._bbox_coordinate_space = bbox_coordinate_space
         self._threshold = fallback_threshold
         self._model_first = model_first
         self._model_input = model_input
@@ -253,6 +263,12 @@ class EventAnnotator:
         self._invalid_log_count = 0
         self._last_model_response: Any = None
         self._last_model_prompt = ""
+        self._last_semantic_response: Any = None
+        self._last_semantic_prompt = ""
+        self._last_grounding_response: Any = None
+        self._last_grounding_prompt = ""
+        self._last_grounding_candidates: List[str] = []
+        self._last_bbox_rejections: List[str] = []
         self._delta_key_history: set = set()
         self._stats = {
             "rule_only": 0,
@@ -273,14 +289,26 @@ class EventAnnotator:
     def __call__(self, raw: RawEvent) -> StructuredEvent:
         """Annotate a single raw event.
 
+        Dispatches to the text-only or multimodal annotation path based on
+        ``raw.m_t["multimodal"]`` and the availability of a multimodal model.
+        """
+        is_multimodal = (
+            isinstance(raw.o_t, dict)
+            and raw.m_t.get("multimodal", False)
+            and self._multimodal_model_fn is not None
+        )
+        if is_multimodal:
+            return self._annotate_multimodal(raw)
+        return self._annotate_text(raw)
+
+    # ------------------------------------------------------------------
+    def _annotate_text(self, raw: RawEvent) -> StructuredEvent:
+        """Text-only annotation pipeline (original behaviour).
+
         The annotation pipeline proceeds in two stages:
           1. Rule-based extraction of all fields for validation/fallback.
           2. Optional schema-constrained model extraction. If model-first mode
              is enabled, validated model fields become primary.
-
-        Note: outcome_type is a mutually exclusive V3 category:
-        EXCEPTION, STATE_UPDATE, or NO_OBSERVED_CHANGE. Success is a display
-        tag derived later from task relevance and repeat logic.
         """
         self._stats["total"] += 1
 
@@ -324,6 +352,577 @@ class EventAnnotator:
         return self._attach_raw_metadata(self._merge(rule_se, validated_model), raw)
 
     # ------------------------------------------------------------------
+    def _annotate_multimodal(self, raw: RawEvent) -> StructuredEvent:
+        """Multimodal annotation pipeline.
+
+        Calls phi in two independent stages: semantic event extraction first,
+        then visual grounding for the validated event-related entities. A
+        grounding failure never discards a valid semantic extraction.
+        """
+        self._stats["total"] += 1
+        self._last_model_prompt = ""
+        self._last_model_response = None
+        self._last_semantic_prompt = ""
+        self._last_semantic_response = None
+        self._last_grounding_prompt = ""
+        self._last_grounding_response = None
+        self._last_grounding_candidates = []
+        self._last_bbox_rejections = []
+        timestamp = raw.m_t.get("timestamp", time.time())
+        obs_text = str(raw.o_t.get("text", "")) if isinstance(raw.o_t, dict) else str(raw.o_t)
+        obs_image = raw.o_t.get("image") if isinstance(raw.o_t, dict) else None
+
+        # 1) Rule-based fallback (always computed)
+        rule_se = StructuredEvent(
+            time=float(timestamp),
+            entity=self._extract_entity(raw),
+            act_type=self._classify_action(raw),
+            outcome_type=self._classify_outcome(raw),
+            delta_s=self._filter_effective_deltas(raw, self._extract_delta(raw)),
+            tags=self._generate_tags("unknown", "other", OutcomeType.NO_OBSERVED_CHANGE, [], raw),
+            entities=[],
+            obs_image=obs_image,
+        )
+
+        if self._multimodal_model_fn is None or obs_image is None:
+            self._stats["rule_only"] += 1
+            return self._attach_raw_metadata(rule_se, raw)
+
+        # 2) Extract semantic fields from the current event.
+        semantic_prompt = self._build_semantic_prompt(raw)
+        self._last_semantic_prompt = semantic_prompt
+        # Compatibility aliases: the legacy fields refer to stage 1.
+        self._last_model_prompt = semantic_prompt
+        images = [obs_image]
+        try:
+            semantic_response = self._multimodal_model_fn(
+                images,
+                semantic_prompt,
+            )
+            self._last_semantic_response = semantic_response
+            self._last_model_response = semantic_response
+        except Exception as exc:
+            self._stats["last_model_error"] = (
+                "semantic model call failed: "
+                f"{type(exc).__name__}"
+            )
+            self._stats["model_invalid"] += 1
+            return self._attach_raw_metadata(rule_se, raw)
+
+        model_se, error = self._coerce_model_response(semantic_response)
+        if model_se is None:
+            self._stats["model_invalid"] += 1
+            self._stats["last_model_error"] = (
+                error
+                or "semantic model produced no usable structured event"
+            )
+            return self._attach_raw_metadata(rule_se, raw)
+
+        # 3) Validate semantics, then ground only the resulting visible entities.
+        validated = self._validate_model_output(raw, rule_se, model_se)
+        grounding_candidates = self._grounding_candidates(raw, validated)
+        self._last_grounding_candidates = grounding_candidates
+        image_size = obs_image.size if hasattr(obs_image, "size") else None
+        entities: List[EntityBBox] = []
+        grounding_skip_reason = str(
+            raw.m_t.get("grounding_skipped_reason") or ""
+        )
+        skip_visual_grounding = bool(
+            raw.m_t.get("skip_visual_grounding")
+            or grounding_skip_reason
+        )
+        if grounding_candidates and skip_visual_grounding:
+            self._last_bbox_rejections = [
+                "grounding:skipped:"
+                + (grounding_skip_reason or "unsynchronized_frame")
+            ]
+        elif grounding_candidates:
+            grounding_prompt = self._build_grounding_prompt(
+                grounding_candidates,
+                image_size=image_size,
+            )
+            self._last_grounding_prompt = grounding_prompt
+            try:
+                grounding_response = self._multimodal_model_fn(
+                    images,
+                    grounding_prompt,
+                )
+                self._last_grounding_response = grounding_response
+                entities, rejections = (
+                    self._parse_entity_bboxes_with_diagnostics(
+                        grounding_response,
+                        image_size=image_size,
+                        allowed_entities=set(grounding_candidates),
+                        coordinate_space=self._bbox_coordinate_space,
+                    )
+                )
+                self._last_bbox_rejections = rejections
+            except Exception as exc:
+                self._last_bbox_rejections = [
+                    "grounding:model_call_failed:"
+                    f"{type(exc).__name__}"
+                ]
+        validated.entities = entities
+        validated.obs_image = obs_image
+        if self._model_first:
+            self._stats["model_primary"] += 1
+            return self._attach_raw_metadata(validated, raw)
+
+        merged = self._merge(rule_se, validated)
+        merged.entities = entities
+        merged.obs_image = obs_image
+        self._stats["model_fallback"] += 1
+        return self._attach_raw_metadata(merged, raw)
+
+    # ------------------------------------------------------------------
+    #  Rule-based classifiers
+    # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    #  Multimodal helpers
+    # ------------------------------------------------------------------
+
+    def _build_semantic_prompt(self, raw: RawEvent) -> str:
+        """Build the stage-1 semantic extraction prompt."""
+        before_text = (
+            str(raw.o_t.get("text", ""))
+            if isinstance(raw.o_t, dict)
+            else str(raw.o_t)
+        )
+        action_text = EventAnnotator._truncate(
+            raw.a_t or "(observation only)", 256)
+        result_text = EventAnnotator._truncate(raw.y_t or "", 512)
+        feedback_text = EventAnnotator._truncate(
+            raw.m_t.get("env_feedback") or "(not provided)", 512)
+        last_action_success = raw.m_t.get("last_action_success")
+        success_text = (
+            "(not provided)"
+            if last_action_success is None
+            else str(last_action_success)
+        )
+        existing_keys = (
+            ", ".join(sorted(self._delta_key_history))
+            if self._delta_key_history
+            else "(none yet)"
+        )
+        return (
+            "You are phi, a structured event annotator for MemCompiler.\n"
+            "Extract only observable state changes from the CURRENT event. "
+            "Return one JSON object only, without markdown fences.\n\n"
+            "The attached image is the POST-ACTION camera observation for "
+            "the CURRENT event.\n\n"
+            "Example 1:\n"
+            "Before text: Visible objects: Ladle. Held objects: none.\n"
+            "Action: pick up the Ladle\n"
+            "Result text: Held objects: Ladle (held).\n"
+            "Output:\n"
+            "{\n"
+            '  "entity": "ladle",\n'
+            '  "act_type": "pick up",\n'
+            '  "delta_s": [\n'
+            '    {"key": "held_object", "new_value": "ladle"},\n'
+            '    {"key": "ladle", "new_value": "be held"}\n'
+            '  ]\n'
+            "}\n\n"
+            "Example 2:\n"
+            "Before text: Held objects: Ladle (held).\n"
+            "Action: put down the object in hand\n"
+            "Result text: Visible objects: Ladle. Held objects: none.\n"
+            "Output:\n"
+            "{\n"
+            '  "entity": "ladle",\n'
+            '  "act_type": "put down",\n'
+            '  "delta_s": [\n'
+            '    {"key": "held_object", "new_value": "none"},\n'
+            '    {"key": "ladle", "new_value": "on table"}\n'
+            '  ]\n'
+            "}\n\n"
+            "Example 3:\n"
+            "Before text: Visible objects: Sink, Faucet.\n"
+            "Action: find a Sink\n"
+            "Result text: Visible objects: Sink, Faucet.\n"
+            "Output:\n"
+            "{\n"
+            '  "entity": "sink",\n'
+            '  "act_type": "find",\n'
+            '  "delta_s": []\n'
+            "}\n\n"
+            "Example 4:\n"
+            "Before text: Visible objects: Sink, Faucet. Faucet is off.\n"
+            "Action: turn on the Faucet\n"
+            "Result text: Visible objects: Sink, Faucet. Faucet is on.\n"
+            "Output:\n"
+            "{\n"
+            '  "entity": "faucet",\n'
+            '  "act_type": "turn on",\n'
+            '  "delta_s": [{"key": "faucet", "new_value": "on"}]\n'
+            "}\n\n"
+            "Example 5:\n"
+            "Before text: Visible objects: Pen. Held objects: Mug (held).\n"
+            "Action: pick up the Pen\n"
+            "Result text: Visible objects: Pen. Held objects: Mug (held).\n"
+            "Environment feedback: Last action is invalid. Robot is "
+            "currently holding Mug.\n"
+            "Last action success: 0\n"
+            "Output:\n"
+            "{\n"
+            '  "entity": "pen",\n'
+            '  "act_type": "pick up",\n'
+            '  "delta_s": []\n'
+            "}\n\n"
+            "Required output fields and types:\n"
+            "- entity: lowercase string naming the object targeted or changed "
+            "by the CURRENT action; use unknown only when it cannot be "
+            "identified.\n"
+            "- act_type: shortest lowercase verb phrase copied from the "
+            "CURRENT action name.\n"
+            "- delta_s: JSON array of objects with string fields key and "
+            "new_value.\n"
+            "Do not output entities, bounding boxes, or any other fields.\n\n"
+            f"Existing tracked delta keys: {existing_keys}\n\n"
+            "Rules:\n"
+            "1. If Last action success is 0/false, or Environment feedback "
+            "explicitly says the action is invalid/failed, return "
+            "delta_s=[]. Otherwise, a delta must be supported by the before "
+            "text, result text, or post-action image. Do not infer success "
+            "solely from the action wording, and do not report an object's "
+            "unchanged visible location as a change.\n"
+            "2. act_type must be the shortest lowercase verb phrase copied "
+            "from the CURRENT action name. Do not replace it with a semantic "
+            "alias or include the target entity. For example: pick up, put "
+            "down, find, turn on, or turn off.\n"
+            "3. Reuse an existing key when its meaning matches. For an "
+            "object-specific state, location, or relation change, prefer the "
+            "normalized object entity name as the key (for example, ladle or "
+            "faucet). Keep held_object for the agent's held-object state. "
+            "Create a short new key only for a genuinely new concept.\n"
+            "4. Always provide key and new_value. Omit old_value. Each key "
+            "may appear at most once.\n"
+            "5. If no state change is observable, return delta_s=[].\n\n"
+            f"CURRENT before-action text: {before_text}\n"
+            f"CURRENT action: {action_text}\n"
+            f"CURRENT result text: {result_text}\n"
+            f"CURRENT environment feedback: {feedback_text}\n"
+            f"CURRENT last action success: {success_text}"
+        )
+
+    def _build_multimodal_prompt(self, raw: RawEvent) -> str:
+        """Compatibility alias for the stage-1 semantic prompt."""
+        return self._build_semantic_prompt(raw)
+
+    def _build_grounding_prompt(
+        self,
+        candidates: List[str],
+        image_size: Optional[Tuple[int, int]] = None,
+    ) -> str:
+        """Build the stage-2 prompt from validated stage-1 entities."""
+        normalized: List[str] = []
+        for value in candidates:
+            entity = self._canonical_entity_name(value)
+            if entity and entity not in normalized:
+                normalized.append(entity)
+            if len(normalized) == 3:
+                break
+        candidate_json = json.dumps(normalized, ensure_ascii=False)
+        size_text = ""
+        if image_size is not None:
+            width, height = image_size
+            size_text = (
+                f"The attached image is {width} pixels wide and "
+                f"{height} pixels high.\n"
+            )
+        if self._bbox_coordinate_space == "normalized_1000":
+            coordinate_text = (
+                "Use a 0-to-1000 normalized image scale: left and right are "
+                "relative to image width, while top and bottom are relative "
+                "to image height. The top-left origin is (0, 0).\n"
+            )
+        else:
+            coordinate_text = (
+                "Coordinates are absolute pixels in the attached image, with "
+                "origin at its top-left; they are not normalized.\n"
+            )
+        return (
+            "You are phi, a visual grounding annotator for MemCompiler.\n"
+            "The attached image is the POST-ACTION camera observation for "
+            "the CURRENT event.\n"
+            "Locate only the candidate entities listed below and return one "
+            "JSON object only, without markdown fences.\n\n"
+            "The root object must contain exactly one field named entities. "
+            "entities is a JSON array. Each item must contain exactly an "
+            "entity string and a bbox_2d array.\n"
+            "bbox_2d must contain exactly four JSON numbers ordered "
+            "[left, top, right, bottom]. These words describe coordinate "
+            "positions; output numbers, not the words. "
+            f"{coordinate_text}"
+            f"{size_text}"
+            "Rules:\n"
+            "1. Use the exact lowercase candidate name supplied below.\n"
+            "2. Return at most one box per candidate and no unrelated entities.\n"
+            "3. Include a candidate only when it is visibly identifiable.\n"
+            "4. If no candidate can be located, return {\"entities\": []}.\n\n"
+            f"Candidate entities from semantic stage: {candidate_json}"
+        )
+
+    @staticmethod
+    def _canonical_entity_name(value: Any) -> str:
+        """Normalize EB-ALFRED entity names for comparison and rendering."""
+        text = str(value or "").strip().lower()
+        text = re.sub(r"^(?:the|a|an)\s+", "", text)
+        parts = [part for part in re.split(r"[^a-z0-9]+", text) if part]
+        if parts and parts[-1].isdigit():
+            parts.pop()
+        normalized = "".join(parts)
+        if normalized in {"", "it", "the", "object", "unknown", "none"}:
+            return ""
+        return normalized
+
+    @classmethod
+    def _visible_entities(cls, result_text: Any) -> List[str]:
+        """Return de-duplicated entity names explicitly marked visible."""
+        visible: List[str] = []
+        seen: Set[str] = set()
+        for match in re.finditer(
+            r"(?:^|\n)\s*-\s*([^\n(]+?)\s*\(visible\)\s*(?=\n|$)",
+            str(result_text or ""),
+            re.IGNORECASE,
+        ):
+            entity = cls._canonical_entity_name(match.group(1))
+            if entity and entity not in seen:
+                visible.append(entity)
+                seen.add(entity)
+        return visible
+
+    @classmethod
+    def _extract_eb_alfred_action_target(cls, raw: RawEvent) -> str:
+        """Extract a canonical target from EB-ALFRED's action-name API."""
+        if str(raw.m_t.get("dataset", "")).lower() != "eb_alfred":
+            return ""
+        action = str(raw.a_t or "").strip()
+        if re.fullmatch(
+            r"put\s+down\s+the\s+object\s+in\s+hand",
+            action,
+            re.IGNORECASE,
+        ):
+            before_text = (
+                raw.o_t.get("text", "")
+                if isinstance(raw.o_t, Mapping)
+                else raw.o_t
+            )
+            held_match = re.search(
+                r"Held objects:\s*(?:\n\s*-\s*)?([^\n(]+?)\s*\(held\)",
+                str(before_text or ""),
+                re.IGNORECASE,
+            )
+            return (
+                cls._canonical_entity_name(held_match.group(1))
+                if held_match
+                else ""
+            )
+
+        match = re.match(
+            r"^(?:find|pick\s+up|open|close|turn\s+on|turn\s+off|slice|"
+            r"look\s+at|examine)\s+(?:(?:a|an|the)\s+)?(.+?)\s*$",
+            action,
+            re.IGNORECASE,
+        )
+        return cls._canonical_entity_name(match.group(1)) if match else ""
+
+    @classmethod
+    def _grounding_candidates(
+        cls,
+        raw: RawEvent,
+        structured: StructuredEvent,
+    ) -> List[str]:
+        """Select at most three event-related entities that remain visible."""
+        visible = set(cls._visible_entities(raw.y_t))
+        candidates: List[str] = []
+        seen: Set[str] = set()
+
+        raw_candidates = [structured.entity]
+        raw_candidates.extend(delta.key for delta in structured.delta_s)
+        for value in raw_candidates:
+            entity = cls._canonical_entity_name(value)
+            if not entity or entity not in visible or entity in seen:
+                continue
+            candidates.append(entity)
+            seen.add(entity)
+            if len(candidates) == 3:
+                break
+        return candidates
+
+    @staticmethod
+    def _coordinate(value: Any) -> Optional[float]:
+        if isinstance(value, bool) or isinstance(value, (list, tuple, dict)):
+            return None
+        if isinstance(value, str):
+            value = value.strip()
+            if not re.fullmatch(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)", value):
+                return None
+        try:
+            coordinate = float(value)
+        except (TypeError, ValueError):
+            return None
+        return coordinate if math.isfinite(coordinate) else None
+
+    @classmethod
+    def _parse_entity_bboxes_with_diagnostics(
+        cls,
+        response: Any,
+        image_size: Optional[Tuple[int, int]] = None,
+        allowed_entities: Optional[Set[str]] = None,
+        coordinate_space: str = "absolute_pixels",
+    ) -> Tuple[List[EntityBBox], List[str]]:
+        """Parse Qwen ``bbox_2d`` boxes and report rejected items."""
+        if coordinate_space not in {"absolute_pixels", "normalized_1000"}:
+            raise ValueError(
+                "coordinate_space must be absolute_pixels or normalized_1000"
+            )
+        data: Optional[Dict[str, Any]] = None
+        if isinstance(response, Mapping):
+            data = dict(response)
+        elif isinstance(response, str):
+            text = response.strip()
+            start = text.find("{")
+            end = text.rfind("}") + 1
+            if start >= 0 and end > start:
+                try:
+                    data = json.loads(text[start:end])
+                except json.JSONDecodeError:
+                    pass
+        if data is None:
+            return [], ["response:not_json"]
+
+        raw_entities = data.get("entities")
+        if raw_entities is None:
+            return [], []
+        if not isinstance(raw_entities, list):
+            return [], ["entities:not_list"]
+
+        bboxes: List[EntityBBox] = []
+        rejections: List[str] = []
+        seen: Set[str] = set()
+        allowed = (
+            {cls._canonical_entity_name(value) for value in allowed_entities}
+            if allowed_entities is not None
+            else None
+        )
+        if allowed is not None:
+            allowed.discard("")
+
+        for index, item in enumerate(raw_entities):
+            prefix = f"entities[{index}]"
+            if not isinstance(item, Mapping):
+                rejections.append(f"{prefix}:not_object")
+                continue
+            name = cls._canonical_entity_name(
+                item.get("entity", item.get("label", ""))
+            )
+            if not name:
+                rejections.append(f"{prefix}:missing_entity")
+                continue
+            if allowed is not None and name not in allowed:
+                rejections.append(f"{prefix}:{name}:not_event_related")
+                continue
+            if name in seen:
+                rejections.append(f"{prefix}:{name}:duplicate")
+                continue
+
+            bbox_2d = item.get("bbox_2d")
+            if bbox_2d is not None:
+                if not isinstance(bbox_2d, (list, tuple)) or len(bbox_2d) != 4:
+                    rejections.append(f"{prefix}:{name}:bbox_2d_shape")
+                    continue
+                coords = [cls._coordinate(value) for value in bbox_2d]
+                if any(value is None for value in coords):
+                    rejections.append(f"{prefix}:{name}:bbox_2d_non_numeric")
+                    continue
+                left, top, right, bottom = coords
+                if not left < right or not top < bottom:
+                    rejections.append(f"{prefix}:{name}:bbox_2d_degenerate")
+                    continue
+                if coordinate_space == "normalized_1000":
+                    if image_size is None:
+                        rejections.append(f"{prefix}:{name}:missing_image_size")
+                        continue
+                    if not (
+                        0 <= left < right <= 1000
+                        and 0 <= top < bottom <= 1000
+                    ):
+                        rejections.append(f"{prefix}:{name}:bbox_2d_out_of_bounds")
+                        continue
+                    width, height = image_size
+                    left = left * width / 1000.0
+                    right = right * width / 1000.0
+                    top = top * height / 1000.0
+                    bottom = bottom * height / 1000.0
+                elif image_size is not None:
+                    width, height = image_size
+                    if not (
+                        0 <= left < right <= width
+                        and 0 <= top < bottom <= height
+                    ):
+                        rejections.append(f"{prefix}:{name}:bbox_2d_out_of_bounds")
+                        continue
+                bbox = EntityBBox(
+                    entity=name,
+                    x1=left,
+                    y1=top,
+                    x2=right,
+                    y2=top,
+                    x3=right,
+                    y3=bottom,
+                    x4=left,
+                    y4=bottom,
+                )
+            else:
+                legacy_keys = (
+                    "x1", "y1", "x2", "y2", "x3", "y3", "x4", "y4"
+                )
+                if not all(key in item for key in legacy_keys):
+                    rejections.append(f"{prefix}:{name}:missing_bbox_2d")
+                    continue
+                coords = [cls._coordinate(item.get(key)) for key in legacy_keys]
+                if any(value is None for value in coords):
+                    rejections.append(f"{prefix}:{name}:legacy_non_numeric")
+                    continue
+                xs = coords[0::2]
+                ys = coords[1::2]
+                if min(xs) >= max(xs) or min(ys) >= max(ys):
+                    rejections.append(f"{prefix}:{name}:legacy_degenerate")
+                    continue
+                if image_size is not None:
+                    width, height = image_size
+                    if not (
+                        all(0 <= value <= width for value in xs)
+                        and all(0 <= value <= height for value in ys)
+                    ):
+                        rejections.append(f"{prefix}:{name}:legacy_out_of_bounds")
+                        continue
+                bbox = EntityBBox(
+                    entity=name,
+                    x1=coords[0],
+                    y1=coords[1],
+                    x2=coords[2],
+                    y2=coords[3],
+                    x3=coords[4],
+                    y3=coords[5],
+                    x4=coords[6],
+                    y4=coords[7],
+                )
+
+            bboxes.append(bbox)
+            seen.add(name)
+
+        return bboxes, rejections
+
+    @classmethod
+    def _parse_entity_bboxes(cls, response: Any) -> List[EntityBBox]:
+        """Compatibility wrapper returning boxes without diagnostics."""
+        bboxes, _ = cls._parse_entity_bboxes_with_diagnostics(response)
+        return bboxes
+
+    # ------------------------------------------------------------------
     #  Rule-based classifiers
     # ------------------------------------------------------------------
 
@@ -357,8 +956,42 @@ class EventAnnotator:
 
         return "other"
 
+    @classmethod
+    def _is_explicit_eb_alfred_failure(cls, raw: RawEvent) -> bool:
+        """Return whether EB-ALFRED explicitly rejected the current action."""
+        if str(raw.m_t.get("dataset", "")).lower() != "eb_alfred":
+            return False
+
+        success = raw.m_t.get("last_action_success")
+        failed_by_flag = False
+        if isinstance(success, bool):
+            failed_by_flag = not success
+        elif isinstance(success, (int, float)):
+            failed_by_flag = success == 0
+        elif isinstance(success, str):
+            failed_by_flag = success.strip().lower() in {
+                "0",
+                "0.0",
+                "false",
+                "failed",
+                "failure",
+                "invalid",
+                "no",
+            }
+
+        feedback = cls._normalize(raw.m_t.get("env_feedback"))
+        failed_by_feedback = bool(re.search(
+            r"\b(invalid|failed|failure|unsuccessful)\b",
+            feedback,
+            re.IGNORECASE,
+        ))
+        return failed_by_flag or failed_by_feedback
+
     def _classify_outcome(self, raw: RawEvent) -> OutcomeType:
         """Classify environment-observable outcome before delta reconciliation."""
+        if self._is_explicit_eb_alfred_failure(raw):
+            return OutcomeType.EXCEPTION
+
         if str(raw.m_t.get("dataset", "")).lower() == "mind2web":
             result_text = self._normalize(raw.y_t)
             if re.search(r"\b(exception|traceback|crash|fatal|segfault|abort|killed)\b",
@@ -456,6 +1089,9 @@ class EventAnnotator:
     @classmethod
     def _filter_effective_deltas(cls, raw: RawEvent, delta_s: List[StateDiff]) -> List[StateDiff]:
         """Keep only deltas that are useful progress evidence for the task policy."""
+        if cls._is_explicit_eb_alfred_failure(raw):
+            return []
+
         out: List[StateDiff] = []
         seen: Set[str] = set()
         for sd in delta_s:
@@ -990,6 +1626,24 @@ class EventAnnotator:
             entity = rule_se.entity
         else:
             entity = model_se.entity if model_se.entity and model_se.entity != "unknown" else rule_se.entity
+
+        if str(raw.m_t.get("dataset", "")).lower() == "eb_alfred":
+            expected_entity = self._extract_eb_alfred_action_target(raw)
+            model_entity = self._canonical_entity_name(model_se.entity)
+            if expected_entity:
+                # Keep phi's entity only when it agrees with the canonical
+                # action target; otherwise use the action target as validation.
+                entity = (
+                    model_entity
+                    if model_entity == expected_entity
+                    else expected_entity
+                )
+            else:
+                entity = (
+                    model_entity
+                    or self._canonical_entity_name(rule_se.entity)
+                    or "unknown"
+                )
 
         if mind2web_profile:
             act_type = rule_se.act_type

@@ -26,7 +26,7 @@ def test_dependency_chain_renderer_uses_compact_history_with_expanded_anchor():
                 "action_label": "take mug 1 from sink 1 after noticing it was left there",
                 "act_type": "take",
                 "outcome_type": "state_update",
-                "delta_keys": ["agent:held_object=mug 1"],
+                "delta_keys": ["held_object=mug 1"],
                 "tags": [],
             },
             {
@@ -36,7 +36,7 @@ def test_dependency_chain_renderer_uses_compact_history_with_expanded_anchor():
                 "action_label": "walk back to cabinet 2 while still holding the mug",
                 "act_type": "move",
                 "outcome_type": "state_update",
-                "delta_keys": ["agent:location=cabinet 2"],
+                "delta_keys": ["location=cabinet 2"],
                 "tags": [],
             },
             {
@@ -74,7 +74,7 @@ def test_dependency_chain_renderer_uses_compact_history_with_expanded_anchor():
 def test_dependency_chain_renderer_formats_changes_as_key_to_new_value():
     renderer = DependencyChainRenderer()
 
-    assert renderer._format_changes(["agent:held_object=mug 1"]) == "agent:held_object->mug 1"
+    assert renderer._format_changes(["held_object=mug 1"]) == "held_object->mug 1"
 
 
 def test_dependency_chain_renderer_anchor_changes_line_uses_colon_and_arrow_format():
@@ -88,7 +88,7 @@ def test_dependency_chain_renderer_anchor_changes_line_uses_colon_and_arrow_form
             "action_label": "put mug 1 in cabinet 2",
             "act_type": "put",
             "outcome_type": "exception",
-            "delta_keys": ["agent:held_object=mug 1"],
+            "delta_keys": ["held_object=mug 1"],
             "tags": [],
         },
         measure,
@@ -96,5 +96,5 @@ def test_dependency_chain_renderer_anchor_changes_line_uses_colon_and_arrow_form
         700,
     )
 
-    assert any("Changes: agent:held_object->mug 1" in " ".join(block) for block in lines)
+    assert any("Changes: held_object->mug 1" in " ".join(block) for block in lines)
     assert not any("entity" in " ".join(block).lower() for block in lines)

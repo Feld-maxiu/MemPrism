@@ -118,8 +118,12 @@ class DependencyChainExtractor(BaseExtractor):
 
     def _delta_labels(self, ev: Any) -> List[str]:
         labels: List[str] = []
+        event_entity = self._safe_get(ev, "entity", "")
         for sd in self._safe_get(ev, "delta_s", []) or []:
-            key = self._safe_get(sd, "key", "")
+            key = self._display_delta_key(
+                self._safe_get(sd, "key", ""),
+                event_entity,
+            )
             if not key:
                 continue
             new_value = self._safe_get(sd, "new_value", None)

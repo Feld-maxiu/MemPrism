@@ -1,0 +1,5 @@
+# Versions used by the two OpenAI-compatible model servers.
+openai==2.6.1
+sglang[srt,openai]==0.5.14
+torch==2.11.0
+transformers==5.8.1

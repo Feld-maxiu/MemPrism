@@ -50,6 +50,7 @@ class EntityStateExtractor(BaseExtractor):
         for i, ev in enumerate(events):
             step = self._event_step(ev, i)
             time_val = self._safe_get(ev, "time", float(i))
+            event_entity = self._safe_get(ev, "entity", "")
             delta_s = self._safe_get(ev, "delta_s", [])
             if not delta_s:
                 continue
@@ -58,11 +59,18 @@ class EntityStateExtractor(BaseExtractor):
                 new_val = self._safe_get(sd, "new_value", None)
                 if not raw_key:
                     continue
-                key = raw_key.lower()
+                delta_entity, display_key = self._split_delta_key(
+                    raw_key,
+                    event_entity,
+                )
+                key = display_key.lower()
+                if not key:
+                    continue
                 state_changes[key].append({
                     "time": time_val,
                     "step": step,
                     "new": new_val,
+                    "entity": delta_entity,
                 })
 
         recent_events = (
@@ -91,6 +99,7 @@ class EntityStateExtractor(BaseExtractor):
                     "new_value": ch["new"],
                     "step": ch["step"],
                     "time": ch["time"],
+                    "entity": ch["entity"],
                 })
 
         highlights = [i for i, e in enumerate(entries) if e["new_value"] not in (None, "")]

@@ -56,7 +56,32 @@ from .renderers import (
 )
 
 
-# ===========================================================================
+def _collect_multimodal_images(
+    data: IntermediateStruct,
+    events: List[Any],
+) -> None:
+    """Attach event images to the renderer input."""
+    for fallback_step, event in enumerate(events):
+        obs_img = None
+        if event is not None:
+            obs_img = getattr(event, "obs_image", None)
+            if obs_img is None:
+                raw_observation = getattr(event, "o_t", None)
+                if isinstance(raw_observation, dict):
+                    obs_img = raw_observation.get("image")
+
+        data.obs_images.append(obs_img)
+        if obs_img is not None:
+            data.obs_images_by_step[_event_step(event, fallback_step)] = obs_img
+
+        ent_imgs = getattr(event, "entity_images", None) if event is not None else None
+        if ent_imgs:
+            for name, img in ent_imgs.items():
+                key = _normalize_text(name)
+                if key and img is not None:
+                    data.entity_images[key] = img
+
+
 # Render-stage entity hints
 # ===========================================================================
 
@@ -346,6 +371,8 @@ class OpticCompiler:
         data.summary["outcome_filter"] = str(view_action.scope.outcome_filter)
         data.summary["time_window"] = str(view_action.scope.time_window)
 
+        _collect_multimodal_images(data, events)
+
         # 3) C_ref: neural refinement
         data = self._refiner.refine(data)
         data = _apply_entity_highlights(
@@ -388,6 +415,8 @@ class OpticCompiler:
             observation=observation,
             task_goal=task_goal,
         )
+
+        _collect_multimodal_images(data, events)
 
         data = self._refiner.refine(data)
         data = _apply_entity_highlights(

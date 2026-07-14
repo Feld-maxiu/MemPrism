@@ -22,6 +22,7 @@ from .encoder import (
     MiniLMTextEncoder,
     PositionalEncoding,
     ViewEncoder,
+    VisionEncoder,
     extract_global_stats,
 )
 from .planner import ViewPlanner
@@ -67,6 +68,7 @@ from .training import (
 
 __all__ = [
     "ViewEncoder",
+    "VisionEncoder",
     "MiniLMTextEncoder",
     "DEFAULT_MINILM_MODEL_NAME",
     "DEFAULT_MINILM_CACHE_FOLDER",

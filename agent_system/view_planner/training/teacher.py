@@ -272,7 +272,7 @@ def build_action_conditioned_view_teacher_prompt(
     "to save cost. NEVER select recent_short + fine just because it is the "
     "most common or safest configuration.\n\n"
 
-    "Return top-{top_k} soft labels as a distribution. Scores should sum "
+    f"Return top-{top_k} soft labels as a distribution. Scores should sum "
     "to approximately 1. Rationales are for logging only.\n\n"
 
     "Input JSON:\n"

@@ -28,20 +28,28 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 from collections import Counter
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from sentence_transformers import SentenceTransformer
+
+try:
+    from sentence_transformers import SentenceTransformer
+except Exception:  # Optional dependency; transformers-native fallback is default.
+    SentenceTransformer = None
 
 from agent_system.event_stream.event_stream import EventStream
 from agent_system.event_stream.events import OutcomeType
 
 DEFAULT_MINILM_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
-DEFAULT_MINILM_CACHE_FOLDER = "/home/Administrator/models"
+DEFAULT_MINILM_CACHE_FOLDER = os.environ.get(
+    "MEMCOMPILER_MODEL_CACHE",
+    os.environ.get("HF_HOME", "~/.cache/huggingface/hub"),
+)
 WINDOW_SUMMARY_CHANNELS = ("legacy", "action_frequency")
 GLOBAL_STATS_KEYS = [
     "failure_ratio",
@@ -55,6 +63,97 @@ GLOBAL_STATS_KEYS = [
 ]
 
 
+class VisionEncoder:
+    """Frozen CLIP ViT-B/32 for encoding observation images (multimodal opt-in).
+
+    Optional component — when not provided to MemCompilerAgent the planner
+    stays text-only with the original 5-token sequence.
+
+    Output: 512-dim pooled embedding. Frozen, eval-mode only.
+    """
+
+    def __init__(
+        self,
+        model_name: str = "openai/clip-vit-base-patch32",
+        device: Optional[str] = None,
+    ):
+        import os as _os
+
+        if device is None:
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.model_name = model_name
+        self.device = device
+
+        try:
+            from transformers import CLIPModel, CLIPProcessor
+        except ImportError:
+            raise ImportError(
+                "VisionEncoder requires transformers. "
+                "Install with: pip install transformers"
+            )
+
+        local_path = None
+        _model_name = _os.path.expanduser(model_name)
+        cache_folder = _os.path.expanduser(DEFAULT_MINILM_CACHE_FOLDER)
+
+        def _is_clip_dir(path: str) -> bool:
+            return _os.path.isdir(path) and _os.path.isfile(
+                _os.path.join(path, "config.json")
+            )
+
+        if _is_clip_dir(_model_name):
+            local_path = _model_name
+        if local_path is None:
+            direct = _os.path.join(cache_folder, self.model_name)
+            if _is_clip_dir(direct):
+                local_path = direct
+        if local_path is None:
+            slug = self.model_name.replace("/", "--")
+            snap_base = _os.path.join(cache_folder, f"models--{slug}", "snapshots")
+            if _os.path.isdir(snap_base):
+                for snap in reversed(sorted(_os.listdir(snap_base))):
+                    sp = _os.path.join(snap_base, snap)
+                    if _is_clip_dir(sp):
+                        local_path = sp
+                        break
+
+        if local_path is not None:
+            self._model = CLIPModel.from_pretrained(local_path).to(device)
+            self._processor = CLIPProcessor.from_pretrained(local_path)
+        else:
+            self._model = CLIPModel.from_pretrained(self.model_name).to(device)
+            self._processor = CLIPProcessor.from_pretrained(self.model_name)
+
+        self._model.eval()
+        for p in self._model.parameters():
+            p.requires_grad = False
+        self.embedding_dim: int = int(self._model.config.projection_dim)
+
+    def encode(self, image: "Image.Image") -> torch.Tensor:
+        """Encode a PIL image → (embedding_dim,) float32 tensor."""
+        from PIL import Image as PILImage
+        if not isinstance(image, PILImage.Image):
+            raise TypeError(
+                f"VisionEncoder.encode expects PIL.Image.Image, "
+                f"got {type(image).__name__}"
+            )
+        inputs = self._processor(images=image, return_tensors="pt")
+        inputs = {k: v.to(self.device) for k, v in inputs.items()}
+        with torch.no_grad():
+            outputs = self._model.get_image_features(**inputs)
+        return outputs[0].detach().cpu().to(dtype=torch.float32)
+
+    def batch_encode(self, images: List["Image.Image"]) -> torch.Tensor:
+        """Encode a batch of PIL images → (N, embedding_dim)."""
+        if not images:
+            return torch.empty(0, self.embedding_dim, dtype=torch.float32)
+        inputs = self._processor(images=images, return_tensors="pt")
+        inputs = {k: v.to(self.device) for k, v in inputs.items()}
+        with torch.no_grad():
+            outputs = self._model.get_image_features(**inputs)
+        return outputs.detach().cpu().to(dtype=torch.float32)
+
+
 class MiniLMTextEncoder:
     def __init__(
         self,
@@ -66,12 +165,13 @@ class MiniLMTextEncoder:
     ):
         import os as _os
 
-        _os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
-        _os.environ.setdefault("HF_HUB_OFFLINE", "1")
-        _os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+        if device is None:
+            device = "cuda" if torch.cuda.is_available() else "cpu"
 
         self.model_name = model_name
         self.normalize_embeddings = normalize_embeddings
+        self.max_seq_length = max_seq_length
+        self.device = device
 
         local_path = None
         model_name = _os.path.expanduser(model_name)
@@ -84,8 +184,7 @@ class MiniLMTextEncoder:
         if _is_model_dir(model_name):
             local_path = model_name
 
-        # Next support repo-like local folders such as
-        # /home/Administrator/models/sentence-transformers/all-MiniLM-L6-v2.
+        # Next support repo-like local folders under a configured model cache.
         if local_path is None:
             direct_local = _os.path.join(cache_folder, self.model_name)
             if _is_model_dir(direct_local):
@@ -103,13 +202,25 @@ class MiniLMTextEncoder:
                         local_path = snap_path
                         break
 
-        if local_path is not None:
-            self.model = SentenceTransformer(local_path, device=device)
-        else:
-            self.model = SentenceTransformer(self.model_name, device=device, cache_folder=cache_folder)
-        self.model.max_seq_length = max_seq_length
+        load_path = local_path or self.model_name
+        backend = _os.environ.get("MEMCOMPILER_TEXT_ENCODER_BACKEND", "transformers")
+        if backend == "sentence_transformers" and SentenceTransformer is not None:
+            self._backend = "sentence_transformers"
+            self.model = SentenceTransformer(load_path, device=device, cache_folder=cache_folder)
+            self.model.max_seq_length = max_seq_length
+            self.model.eval()
+            self.embedding_dim = int(self.model.get_embedding_dimension())
+            return
+
+        from transformers import AutoModel, AutoTokenizer
+
+        self._backend = "transformers"
+        self.tokenizer = AutoTokenizer.from_pretrained(load_path, local_files_only=local_path is not None)
+        self.model = AutoModel.from_pretrained(load_path, local_files_only=local_path is not None).to(device)
         self.model.eval()
-        self.embedding_dim = int(self.model.get_embedding_dimension())
+        for param in self.model.parameters():
+            param.requires_grad = False
+        self.embedding_dim = int(getattr(self.model.config, "hidden_size", 384))
 
     def _normalize_text(self, value: Any) -> str:
         if value is None:
@@ -119,27 +230,39 @@ class MiniLMTextEncoder:
         return str(value)
 
     def encode(self, text: Any) -> torch.Tensor:
-        normalized = self._normalize_text(text)
-        with torch.no_grad():
-            embedding = self.model.encode(
-                [normalized],
-                convert_to_tensor=True,
-                normalize_embeddings=self.normalize_embeddings,
-                show_progress_bar=False,
-            )
-        return embedding[0].detach().cpu().to(dtype=torch.float32)
+        return self.batch_encode([text])[0]
 
     def batch_encode(self, texts: List[Any]) -> torch.Tensor:
         if not texts:
             return torch.empty(0, self.embedding_dim, dtype=torch.float32)
         normalized = [self._normalize_text(text) for text in texts]
+        if self._backend == "sentence_transformers":
+            with torch.no_grad():
+                embeddings = self.model.encode(
+                    normalized,
+                    convert_to_tensor=True,
+                    normalize_embeddings=self.normalize_embeddings,
+                    show_progress_bar=False,
+                )
+            return embeddings.detach().cpu().to(dtype=torch.float32)
+
+        inputs = self.tokenizer(
+            normalized,
+            padding=True,
+            truncation=True,
+            max_length=self.max_seq_length,
+            return_tensors="pt",
+        )
+        inputs = {k: v.to(self.device) for k, v in inputs.items()}
         with torch.no_grad():
-            embeddings = self.model.encode(
-                normalized,
-                convert_to_tensor=True,
-                normalize_embeddings=self.normalize_embeddings,
-                show_progress_bar=False,
-            )
+            outputs = self.model(**inputs)
+            token_embeddings = outputs.last_hidden_state
+            mask = inputs["attention_mask"].unsqueeze(-1).to(token_embeddings.dtype)
+            summed = (token_embeddings * mask).sum(dim=1)
+            denom = mask.sum(dim=1).clamp(min=1e-9)
+            embeddings = summed / denom
+            if self.normalize_embeddings:
+                embeddings = F.normalize(embeddings, p=2, dim=1)
         return embeddings.detach().cpu().to(dtype=torch.float32)
 
 
@@ -447,6 +570,7 @@ class ViewEncoder(nn.Module):
         max_len: int = 64,
         obs_dim: int = 384,
         goal_dim: int = 384,
+        img_dim: int = 512,
         window_dim: int = 128,
         stats_dim: int = len(GLOBAL_STATS_KEYS),
     ):
@@ -454,11 +578,13 @@ class ViewEncoder(nn.Module):
         self.d_model = d_model
         self.obs_dim = obs_dim
         self.goal_dim = goal_dim
+        self.img_dim = img_dim
         self.window_dim = window_dim
         self.stats_dim = stats_dim
 
         self.obs_proj = nn.Linear(obs_dim, d_model)
         self.goal_proj = nn.Linear(goal_dim, d_model)
+        self.img_proj = nn.Linear(img_dim, d_model)
         self.window_proj = nn.Linear(window_dim, d_model)
         self.stats_proj = nn.Linear(stats_dim, d_model)
         self.cls_token = nn.Parameter(torch.zeros(1, 1, d_model))
@@ -489,7 +615,9 @@ class ViewEncoder(nn.Module):
         goal_embed: torch.Tensor,
         window_summary: torch.Tensor,
         global_stats: torch.Tensor,
+        img_embed: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
+        """Encode summaries into z_t.  img_embed=None → 5-token text-only (backward compat)."""
         if obs_embed.dim() != 2 or obs_embed.shape[-1] != self.obs_dim:
             raise ValueError(f"obs_embed must have shape (B, {self.obs_dim}), got {tuple(obs_embed.shape)}")
         if goal_embed.dim() != 2 or goal_embed.shape[-1] != self.goal_dim:
@@ -506,7 +634,18 @@ class ViewEncoder(nn.Module):
 
         batch_size = obs_embed.shape[0]
         cls = self.cls_token.expand(batch_size, -1, -1)
-        seq = torch.cat([cls, o, g, w, s], dim=1)
+
+        if img_embed is not None:
+            if img_embed.dim() != 2 or img_embed.shape[-1] != self.img_dim:
+                raise ValueError(
+                    f"img_embed must have shape (B, {self.img_dim}), "
+                    f"got {tuple(img_embed.shape)}"
+                )
+            i = self.img_proj(img_embed).unsqueeze(1)
+            seq = torch.cat([cls, o, g, i, w, s], dim=1)  # 6 tokens (multimodal)
+        else:
+            seq = torch.cat([cls, o, g, w, s], dim=1)      # 5 tokens (text-only)
+
         seq = self.pos_encoding(seq)
         encoded = self.transformer(seq)
         z = encoded[:, 0, :]

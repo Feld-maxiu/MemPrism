@@ -36,7 +36,7 @@ class TemporalTraceExtractor(BaseExtractor):
 
     def _is_mind2web_event(self, ev: Any) -> bool:
         dataset = str(self._safe_get(ev, "dataset", "") or "").strip().lower()
-        return dataset == "mind2web" or bool(self._safe_get(ev, "interaction_delta", False))
+        return dataset == "mind2web"
 
     def extract(
         self,
@@ -58,6 +58,7 @@ class TemporalTraceExtractor(BaseExtractor):
             step = self._event_step(ev, i)
             rec = {
                 "step": step,
+                "image_step": step,
                 "time": self._safe_get(ev, "time", float(i)),
                 "entity": self._safe_get(ev, "entity", "unknown"),
                 "act_type": self._safe_str(self._safe_get(ev, "act_type", "")),
@@ -73,14 +74,24 @@ class TemporalTraceExtractor(BaseExtractor):
             # underlying delta_s remains unchanged for other views.
             delta_s = self._safe_get(ev, "delta_s", [])
             is_mind2web_event = self._is_mind2web_event(ev)
+            existing_outcome = rec["outcome_type"]
             if not delta_s:
-                rec["outcome_type"] = "state_update" if is_mind2web_event else "no_observed_change"
+                # Preserve hard EXCEPTION from annotator (e.g. env "invalid action" feedback)
+                if existing_outcome == "exception":
+                    pass
+                else:
+                    rec["outcome_type"] = "state_update" if is_mind2web_event else "no_observed_change"
             else:
                 for sd in delta_s:
                     key = self._safe_get(sd, "key", "")
                     if not key:
                         continue
-                    old_value = self._safe_get(sd, "old_value", None)
+                    display_key = self._display_delta_key(
+                        key,
+                        rec["entity"],
+                    )
+                    if not display_key:
+                        continue
                     new_value = self._safe_get(sd, "new_value", None)
                     if new_value is not None:
                         key_text = str(key)
@@ -88,14 +99,15 @@ class TemporalTraceExtractor(BaseExtractor):
                         last_new_value_by_key[key_text] = new_value
                         if prev_value == new_value:
                             continue
-                    if old_value is not None and new_value is not None:
-                        rec["delta_keys"].append(f"{key}: {old_value} -> {new_value}")
-                    elif new_value is not None:
-                        rec["delta_keys"].append(f"{key}->{new_value}")
+                    if new_value is not None:
+                        rec["delta_keys"].append(
+                            f"{display_key}->{new_value}"
+                        )
                     else:
-                        rec["delta_keys"].append(key)
+                        rec["delta_keys"].append(display_key)
                 if not rec["delta_keys"]:
-                    rec["outcome_type"] = "state_update" if is_mind2web_event else "no_observed_change"
+                    if existing_outcome != "exception":
+                        rec["outcome_type"] = "state_update" if is_mind2web_event else "no_observed_change"
                 else:
                     rec["outcome_type"] = "state_update"
             records.append(rec)
@@ -156,6 +168,7 @@ class TemporalTraceExtractor(BaseExtractor):
             if rec["outcome_type"] == current["outcome_type"] and rec["entity"] == current["entity"]:
                 merge_count += 1
                 current["step"] = f"{current['step']}-{rec['step']}"
+                current["image_step"] = rec["image_step"]
                 current["delta_keys"].extend(rec["delta_keys"])
                 current["delta_keys"] = list(set(current["delta_keys"]))
                 # Update time to latest

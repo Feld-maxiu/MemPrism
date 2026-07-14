@@ -122,6 +122,39 @@ class RawEvent:
 
 
 # ===========================================================================
+# Entity bounding-box  (Phase 1 multimodal)
+# ===========================================================================
+
+@dataclass
+class EntityBBox:
+    """Bounding box of an entity in an observation image (4 vertices).
+
+    Attributes
+    ----------
+    entity : str
+        Entity name, aligned with ``StructuredEvent.entity``.
+    x1, y1 : float
+        Top-left corner.
+    x2, y2 : float
+        Top-right corner.
+    x3, y3 : float
+        Bottom-right corner.
+    x4, y4 : float
+        Bottom-left corner.
+    """
+
+    entity: str
+    x1: float = 0.0
+    y1: float = 0.0
+    x2: float = 0.0
+    y2: float = 0.0
+    x3: float = 0.0
+    y3: float = 0.0
+    x4: float = 0.0
+    y4: float = 0.0
+
+
+# ===========================================================================
 # Structured Event  –  ẽ_t = (time, entity, act_type, outcome_type, Δs_t, tags)
 # ===========================================================================
 
@@ -169,6 +202,11 @@ class StructuredEvent:
     display_outcome: str = ""
     task_entities: List[str] = field(default_factory=list)
 
+    # ── multimodal extension (Phase 1) ──────────────────────────
+    entities: List[EntityBBox] = field(default_factory=list)
+    obs_image: Optional[Any] = field(default=None, repr=False)
+    entity_images: Dict[str, Any] = field(default_factory=dict, repr=False)
+
     def refresh_tags(self, goal: str = "", result: str = "") -> None:
         """Rebuild tags from current fields and final display outcome."""
         tags: set = set()
@@ -194,6 +232,41 @@ class StructuredEvent:
             tags.add(self.display_outcome)
 
         self.tags = sorted(tags)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Return an audit-safe representation without image payloads."""
+        return {
+            "time": self.time,
+            "entity": self.entity,
+            "act_type": self.act_type,
+            "outcome_type": self.outcome_type.name.lower(),
+            "delta_s": [
+                {
+                    "key": delta.key,
+                    "old_value": delta.old_value,
+                    "new_value": delta.new_value,
+                }
+                for delta in self.delta_s
+            ],
+            "tags": list(self.tags),
+            "repeat_count": self.repeat_count,
+            "display_outcome": self.display_outcome,
+            "task_entities": list(self.task_entities),
+            "entities": [
+                {
+                    "entity": bbox.entity,
+                    "x1": bbox.x1,
+                    "y1": bbox.y1,
+                    "x2": bbox.x2,
+                    "y2": bbox.y2,
+                    "x3": bbox.x3,
+                    "y3": bbox.y3,
+                    "x4": bbox.x4,
+                    "y4": bbox.y4,
+                }
+                for bbox in self.entities
+            ],
+        }
 
     def _is_task_entity_relevant(self, text: str) -> bool:
         if not text or not self.task_entities:

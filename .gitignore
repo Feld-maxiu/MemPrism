@@ -1,13 +1,26 @@
 __pycache__/
+.pytest_cache/
+.ruff_cache/
+.coverage
 output_views*/
 .codex_tmp/
+.trae/
+*.egg-info/
+*.orig
 
 # Large generated files/dirs
 checkpoints/
 data/
+/data
 logs/
 results/
 wandb/
+artifacts/
 distill_records_*.pt
 outputs/
+evaluation/
+running/
+profile_output/
+episode_*_step_*.png
+scripts/renders/
 *.partial.jsonl

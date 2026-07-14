@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+import re
 from typing import Any, Dict, List, Optional
 
 from agent_system.view_compiler.view_types import Granularity
@@ -59,6 +60,10 @@ class IntermediateStruct:
     summary: Dict[str, Any] = field(default_factory=dict)
     labels: List[str] = field(default_factory=list)
     highlights: List[int] = field(default_factory=list)
+    entity_images: Dict[str, Any] = field(default_factory=dict)
+    obs_images: List[Any] = field(default_factory=list)
+    # Absolute event steps remain valid after time-window filtering.
+    obs_images_by_step: Dict[int, Any] = field(default_factory=dict)
 
 
 # ===========================================================================
@@ -122,6 +127,53 @@ class BaseExtractor(ABC):
         if hasattr(obj, "name") and hasattr(obj, "value"):
             return obj.name.lower()
         return str(obj)
+
+    @staticmethod
+    def _normalize_entity_name(value: Any) -> str:
+        """Normalize entity names only for matching a qualified delta key."""
+        return " ".join(re.findall(r"[a-z0-9]+", str(value or "").lower()))
+
+    @classmethod
+    def _split_delta_key(
+        cls,
+        key: Any,
+        event_entity: Any = "",
+    ) -> tuple[str, str]:
+        """Return (entity, display_key) without changing the source delta.
+
+        Phi normally emits a bare key such as "toggled". Grounded sources may
+        instead emit "faucet.toggled" or "drawer 1:state". Strip the prefix
+        only when it matches the event entity (or the conventional
+        "agent"/"global" namespace), so unrelated keys such as "file:path"
+        remain untouched.
+        """
+        raw_key = str(key or "").strip()
+        fallback_entity = str(event_entity or "").strip()
+        if not raw_key:
+            return fallback_entity, ""
+
+        event_norm = cls._normalize_entity_name(fallback_entity)
+        for separator in (".", ":"):
+            if separator not in raw_key:
+                continue
+            prefix, suffix = raw_key.split(separator, 1)
+            prefix_norm = cls._normalize_entity_name(prefix)
+            if (
+                suffix.strip()
+                and prefix_norm
+                and (
+                    prefix_norm == event_norm
+                    or prefix_norm in {"agent", "global"}
+                )
+            ):
+                entity = prefix.strip() if prefix_norm != "global" else fallback_entity
+                return entity, suffix.strip()
+        return fallback_entity, raw_key
+
+    @classmethod
+    def _display_delta_key(cls, key: Any, event_entity: Any = "") -> str:
+        """Project a source delta key to the ALFWorld display key."""
+        return cls._split_delta_key(key, event_entity)[1]
 
     @classmethod
     def _event_step(cls, obj: Any, fallback: int) -> int:

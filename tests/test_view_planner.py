@@ -153,6 +153,7 @@ class TestEncoder:
 
     def test_minilm_text_encoder_same_input_same_output(self, monkeypatch):
         monkeypatch.setattr("agent_system.view_planner.encoder.SentenceTransformer", FakeSentenceTransformer)
+        monkeypatch.setenv("MEMCOMPILER_TEXT_ENCODER_BACKEND", "sentence_transformers")
         encoder = MiniLMTextEncoder(model_name=DEFAULT_MINILM_MODEL_NAME)
         x1 = encoder.encode("Open the settings panel")
         x2 = encoder.encode("Open the settings panel")
@@ -161,6 +162,7 @@ class TestEncoder:
 
     def test_minilm_text_encoder_non_string_input(self, monkeypatch):
         monkeypatch.setattr("agent_system.view_planner.encoder.SentenceTransformer", FakeSentenceTransformer)
+        monkeypatch.setenv("MEMCOMPILER_TEXT_ENCODER_BACKEND", "sentence_transformers")
         encoder = MiniLMTextEncoder(model_name=DEFAULT_MINILM_MODEL_NAME)
         value = {"page": "settings", "step": 3}
         vec = encoder.encode(value)
@@ -169,6 +171,7 @@ class TestEncoder:
 
     def test_minilm_text_encoder_prefers_direct_local_repo_folder(self, monkeypatch):
         monkeypatch.setattr("agent_system.view_planner.encoder.SentenceTransformer", FakeSentenceTransformer)
+        monkeypatch.setenv("MEMCOMPILER_TEXT_ENCODER_BACKEND", "sentence_transformers")
         base_dir = Path("logs") / "test_minilm_local_repo"
         local_model = base_dir / "sentence-transformers" / "all-MiniLM-L6-v2"
         local_model.mkdir(parents=True, exist_ok=True)

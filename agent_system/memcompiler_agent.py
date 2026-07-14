@@ -46,6 +46,7 @@ from PIL import Image
 
 from agent_system.event_stream.annotator import EventAnnotator
 from agent_system.event_stream.event_stream import EventStream
+from agent_system.event_stream.entity_align import attach_images_to_event
 from agent_system.event_stream.events import RawEvent
 from agent_system.view_compiler.compiler import OpticCompiler
 from agent_system.view_compiler.view_types import (
@@ -83,6 +84,7 @@ class MemCompilerAgent:
         task_model_fn: Optional[Callable[..., str]] = None,
         summarizer: Optional[Any] = None,
         text_encoder: Optional[Any] = None,
+        vision_encoder: Optional[Any] = None,
     ):
         self.stream = event_stream
         self.annotator = annotator
@@ -92,6 +94,7 @@ class MemCompilerAgent:
         self.task_model_fn = task_model_fn
         self.summarizer = summarizer or EventWindowSummarizer(window_size=16, output_dim=128)
         self.text_encoder = text_encoder or MiniLMTextEncoder()
+        self.vision_encoder = vision_encoder  # optional, for multimodal obs
         self._states: Dict[int, MemCompilerState] = {}
 
     def _get_state(self, env_idx: int) -> MemCompilerState:
@@ -116,6 +119,11 @@ class MemCompilerAgent:
             m_t=metadata or {},
         )
         structured = self.annotator(raw)
+
+        # ── multimodal: crop entity images from observation ──────
+        if isinstance(observation, dict) and observation.get("image") is not None:
+            attach_images_to_event(structured, obs_image=observation["image"])
+
         self.stream.append(raw, structured, env_idx=env_idx)
 
         view_action = self._predict_view_action(observation, task_goal, env_idx)
@@ -156,6 +164,11 @@ class MemCompilerAgent:
             raw.r_t = reward
 
         structured = self.annotator(raw)
+
+        # ── multimodal: attach images to the completed event ─────
+        if isinstance(raw.o_t, dict) and raw.o_t.get("image") is not None:
+            attach_images_to_event(structured, obs_image=raw.o_t["image"])
+
         self.stream._structured[env_idx][-1] = structured
 
     def _predict_view_action(
@@ -170,11 +183,21 @@ class MemCompilerAgent:
             window_summary = self.summarizer.summarize(self.stream, env_idx)
             obs_embed = self._encode_text_input(observation)
             goal_embed = self._encode_text_input(task_goal)
+
+            # ── multimodal: encode observation image when available ──
+            img_embed: Optional[torch.Tensor] = None
+            if self.vision_encoder is not None:
+                obs_image = self._extract_obs_image(observation)
+                if obs_image is not None:
+                    img_embed = self.vision_encoder.encode(obs_image)
+                    img_embed = img_embed.unsqueeze(0)  # (1, img_dim)
+
             z_t = self.encoder(
                 obs_embed.unsqueeze(0),
                 goal_embed.unsqueeze(0),
                 window_summary.unsqueeze(0),
                 stats_tensor.unsqueeze(0),
+                img_embed=img_embed,
             )
             active_entity = self._infer_active_entity(observation, env_idx)
             return self.planner.predict(z_t, active_entity=active_entity, greedy=True)
@@ -188,11 +211,71 @@ class MemCompilerAgent:
             granularity=Granularity.MEDIUM,
         )
 
+    @staticmethod
+    def _extract_obs_image(observation: Any) -> Optional[Any]:
+        """Extract a PIL image from various observation formats.
+
+        Returns None when no image is present (text-only environments).
+        """
+        if isinstance(observation, Image.Image):
+            return observation
+        if isinstance(observation, dict):
+            # {"image": PIL.Image, "text": ...}
+            img = observation.get("image")
+            if isinstance(img, Image.Image):
+                return img
+            # {"head_rgb": numpy_array}  (EB-ALFRED format)
+            np_img = observation.get("head_rgb")
+            if np_img is not None:
+                try:
+                    import numpy as np
+                    if isinstance(np_img, np.ndarray):
+                        return Image.fromarray(np_img)
+                except ImportError:
+                    pass
+        return None
+
     def _encode_text_input(self, value: Any) -> torch.Tensor:
-        encoded = self.text_encoder.encode(value)
+        """Encode observation/goal text, with sensible fallback for dict obs."""
+        text = self._build_text_observation(value)
+        encoded = self.text_encoder.encode(text)
         if not torch.is_tensor(encoded):
             encoded = torch.tensor(encoded, dtype=torch.float32)
         return encoded.to(dtype=torch.float32)
+
+    @staticmethod
+    def _build_text_observation(value: Any) -> str:
+        """Build a meaningful text string from various observation formats.
+
+        For plain strings, returns as-is.  For dict observations with a
+        ``"text"`` key, returns that text.  For image-only dicts (e.g.
+        EB-ALFRED), returns a compact scene summary instead of the useless
+        default ``str(dict)``.
+        """
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            return value
+        if isinstance(value, dict):
+            text = value.get("text")
+            if isinstance(text, str) and text.strip():
+                return text.strip()
+            # image-only observation: build a lightweight scene summary
+            parts: List[str] = []
+            visible = value.get("visible_objs") or value.get("visible_objects")
+            if isinstance(visible, (list, tuple)):
+                parts.append("visible: " + ", ".join(str(o) for o in visible))
+            held = value.get("held_object")
+            if held:
+                parts.append(f"holding: {held}")
+            last_feedback = value.get("last_feedback")
+            if last_feedback:
+                parts.append(str(last_feedback))
+            if parts:
+                return "; ".join(parts)
+            # last resort: return empty string rather than str(dict)
+            return ""
+        return str(value)
 
     def _infer_active_entity(self, observation: Any, env_idx: int) -> Optional[str]:
         observation_text = "" if observation is None else str(observation).lower()

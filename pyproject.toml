@@ -85,3 +85,6 @@ verl = [
   "version/*",
   "trainer/config/*.yaml"
 ]
+agent_system = [
+  "environments/env_package/eb_alfred/config/*.json"
+]
