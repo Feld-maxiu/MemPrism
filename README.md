@@ -79,7 +79,6 @@ scripts/alfred/
   doctor.sh                             preflight checks
   smoke_test.sh                         one-task evaluation
   evaluate.sh                           full EB-ALFRED evaluation
-  prepare_checkpoint.sh                 optional alpha=0.5 calibration
   train_grpo.sh                         official ALFRED GRPO
 third_party/embodiedbench/
   setup.sh                              pinned checkout + patch installer
@@ -202,24 +201,27 @@ SGLang accepts the Hugging Face model IDs in the example config directly. For
 offline runs, download the models first and replace `MODEL_PATH` and
 `PHI_MODEL_PATH` with their local directories.
 
-### 4. Install the released view-policy checkpoint
+### 4. Install the released ALFRED initialization checkpoint
 
-Place the released alpha=0.5 checkpoint at:
+Download the
+[released ALFRED initialization checkpoint](https://gitee.com/feld-ceng/mem-compiler/releases)
+and save it at:
 
 ```text
-artifacts/alfred/alpha_0p5/final.pt
+artifacts/alfred/initialization/final.pt
 ```
 
 Verify it before use:
 
 ```bash
-echo "dcd72208ba88f9e0b283c53030cddea05eb987dd6d0fe07cc319f153fc22b6f1  artifacts/alfred/alpha_0p5/final.pt" \
+echo "dcd72208ba88f9e0b283c53030cddea05eb987dd6d0fe07cc319f153fc22b6f1  artifacts/alfred/initialization/final.pt" \
   | sha256sum -c -
 ```
 
-The complete provenance record is
-`configs/alfred/artifacts.example.json`. A release should distribute the
-checkpoint separately rather than committing the 52 MB binary to Git.
+This SFT-initialized ALFRED checkpoint is the policy initialization used by
+both evaluation and GRPO. Its release record is
+`configs/alfred/artifacts.example.json`; the 52 MB binary is distributed as a
+release asset rather than committed to Git.
 
 ### 5. Configure paths
 
@@ -291,27 +293,6 @@ running/eb_alfred/<model>_<experiment>/
 Result merging is idempotent: an existing merged episode list and summary are
 replaced from the current worker outputs.
 
-## Reproducing the alpha=0.5 checkpoint
-
-This optional step requires the alpha=1 source checkpoint and teacher
-distillation tensor recorded in the artifact manifest. Set
-`SOURCE_CHECKPOINT` and `DISTILL_DATA` in `configs/alfred/paper.env`, then run:
-
-```bash
-bash scripts/alfred/prepare_checkpoint.sh configs/alfred/paper.env
-```
-
-For teacher distributions `q_T`, calibration applies:
-
-```text
-q_mean = mean(normalize(q_T))
-bias += (1 - alpha) * centered(log(q_mean))
-```
-
-The released candidate uses `alpha=0.5` and 2,041 teacher records. It retains
-half of the inverse uniform-prior correction that had made the alpha=1 policy
-nearly uniform.
-
 ## GRPO training on official ALFRED
 
 Validate the official ALFRED data layout without starting Unity:
@@ -374,7 +355,7 @@ Enable W&B in `configs/alfred/paper.env`:
 WANDB=1
 WANDB_ENTITY=your-entity
 WANDB_PROJECT=memcompiler-alfred-grpo
-WANDB_NAME=alfred-grpo-alpha0p5
+WANDB_NAME=alfred-grpo
 ```
 
 Log in once with the server or simulator environment:
@@ -388,8 +369,8 @@ files, validation summaries, and `grpo_iter_<n>.pt` under `OUTPUT_DIR`.
 
 ## Reference checkpoint result
 
-Before GRPO, the released alpha=0.5 checkpoint was evaluated on all 150
-EB-ALFRED tasks:
+Before GRPO, the released ALFRED initialization checkpoint was evaluated on
+all 150 EB-ALFRED tasks:
 
 | Metric | Value |
 | --- | ---: |

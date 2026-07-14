@@ -7,14 +7,9 @@
     "id": "Qwen/Qwen3.5-2B",
     "revision": null
   },
-  "view_policy_alpha_0p5": {
-    "path": "artifacts/alfred/alpha_0p5/final.pt",
+  "alfred_initialization_checkpoint": {
+    "download_page": "https://gitee.com/feld-ceng/mem-compiler/releases",
+    "path": "artifacts/alfred/initialization/final.pt",
     "sha256": "dcd72208ba88f9e0b283c53030cddea05eb987dd6d0fe07cc319f153fc22b6f1"
-  },
-  "source_alpha_1": {
-    "sha256": "16a1b12062dd9619d4fa3a8a42abaf4b371e86c0d924acac7ebeda9425c2ebcc"
-  },
-  "teacher_distillation_data": {
-    "sha256": "2466b833fcdf0297e4c3a5128a55b738e4071801bea42fc480463965ad0c02b0"
   }
 }

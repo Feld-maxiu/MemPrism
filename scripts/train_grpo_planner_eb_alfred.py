@@ -68,7 +68,7 @@ from scripts.train_memcompiler_view_planner import (  # noqa: E402
 DEFAULT_INIT_CHECKPOINT = (
     Path(os.environ["ALFRED_INIT_CHECKPOINT"]).expanduser().resolve()
     if os.environ.get("ALFRED_INIT_CHECKPOINT")
-    else MEMCOMPILER_ROOT / "artifacts" / "alfred" / "alpha_0p5" / "final.pt"
+    else MEMCOMPILER_ROOT / "artifacts" / "alfred" / "initialization" / "final.pt"
 )
 DEFAULT_ALFRED_ROOT = WORKSPACE_ROOT / "alfred"
 DEFAULT_TEXT_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
