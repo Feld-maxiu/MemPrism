@@ -64,26 +64,33 @@ Use Linux and Python 3.10 or later. Install a PyTorch build compatible with the
 machine's CUDA driver before installing the remaining packages:
 
 ```bash
-conda create -n memcompiler python=3.10 -y
-conda activate memcompiler
+conda create -n MemCompiler python=3.10 -y
+conda activate MemCompiler
 
 # Replace cu128 with the PyTorch CUDA wheel index appropriate for your driver.
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
-pip install "vllm>=0.8.5,<=0.11.0" omegaconf gymnasium pyyaml textworld
+pip install "vllm>=0.8.5,<=0.11.0" "transformers>=4.55.2,<5.0" omegaconf gymnasium pyyaml textworld
 ```
 
 `requirements.txt` is the repository-wide dependency list; the final command
 adds the runtime packages used by the vendored ALFWorld text environment and
-the vLLM launcher.
+the vLLM launcher. vLLM 0.11.0 requires `transformers>=4.55.2` but is
+incompatible with the `transformers` 5.x line (the tokenizer API removed
+`all_special_tokens_extended`, which vLLM still calls), so the
+`transformers>=4.55.2,<5.0` pin is required; `requirements.txt` carries the
+same constraint.
 
 ## 2. Download ALFWorld data
 
 Install the official ALFWorld package to obtain the data downloader. MemCompiler
-uses its vendored ALFWorld environment implementation at runtime.
+uses its vendored ALFWorld environment implementation at runtime. Avoid the
+`[full]` extra: it pulls `visdom`, which fails to build on `setuptools>=83`
+(it imports the removed `pkg_resources` module). The runtime only needs the
+downloader and the textworld backend, so a plain install suffices.
 
 ```bash
-pip install "alfworld[full]"
+pip install alfworld
 
 export ALFWORLD_DATA=/path/to/alfworld_data
 alfworld-download
@@ -91,7 +98,7 @@ alfworld-download
 
 Alternatively, follow the source-install instructions in the official
 [ALFWorld repository](https://github.com/alfworld/alfworld): install it with
-`pip install -e .[full]`, set `ALFWORLD_DATA`, then run
+`pip install -e .` (again without `[full]`), set `ALFWORLD_DATA`, then run
 `python scripts/alfworld-download`.
 
 The trainer expects:

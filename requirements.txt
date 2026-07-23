@@ -17,8 +17,10 @@ ray[default]
 sentence-transformers
 tensordict<=0.6.2
 torchdata
-transformers==4.51.1
-# vllm==0.8.4
+transformers>=4.55.2,<5.0
+# vllm==0.8.4  # pin kept loose; install with `pip install "vllm>=0.8.5,<=0.11.0"`.
+# transformers 5.x is incompatible with vLLM 0.11.0 (tokenizer API change);
+# keep the <5.0 upper bound until vLLM supports the 5.x line.
 wandb
 packaging>=20.0
 uvicorn
