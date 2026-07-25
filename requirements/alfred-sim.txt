@@ -1,5 +1,14 @@
 # Additions/overrides for the EmbodiedBench embench environment.
 ai2thor==2.1.0
+# AI2-THOR 2.1.0 ships an old Flask HTTP server that uses the pre-1.0
+# werkzeug.serving API. A modern Flask/Werkzeug breaks the Unity <-> Python
+# frame channel with "socket has been shut down" (EmitFrame). Pin the legacy
+# web stack so headless rendering works.
+flask==1.1.2
+werkzeug==1.0.1
+itsdangerous==1.1.0
+jinja2==2.11.3
+markupsafe==1.1.1
 numpy==1.26.4
 openai==2.44.0
 protobuf==5.29.5

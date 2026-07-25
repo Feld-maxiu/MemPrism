@@ -1278,8 +1278,16 @@ def collect_parallel_rollouts(
             f"Need {worker_count} unique worker displays; got {displays}"
         )
     chunks: List[List[Mapping[str, Any]]] = [[] for _ in range(worker_count)]
-    for index, job in enumerate(jobs):
-        chunks[index % worker_count].append(job)
+    # Assign each GROUP (all group_size rollouts of one task) to a single worker
+    # so that a stalled/failed worker only makes its own group incomplete,
+    # instead of leaving every group short (which round-robin per-job would).
+    group_ids_ordered = sorted({job["group_id"] for job in jobs})
+    group_to_worker = {
+        gid: ordinal % worker_count
+        for ordinal, gid in enumerate(group_ids_ordered)
+    }
+    for job in jobs:
+        chunks[group_to_worker[job["group_id"]]].append(job)
     iteration_root = args.output_dir / "worker_runs" / f"iter_{iteration:04d}"
     iteration_root.mkdir(parents=True, exist_ok=True)
     rollout_fingerprint = _sha256_file(rollout_checkpoint)
@@ -1372,7 +1380,7 @@ def collect_parallel_rollouts(
     precompleted = sum(len(chunk) for _, _, chunk in completed_outputs)
     try:
         active = list(workers)
-        while active and not failures:
+        while active:
             now = time.monotonic()
             for worker in list(active):
                 revision, completed, total, active_trajectory_id = _read_worker_progress(
@@ -1435,18 +1443,16 @@ def collect_parallel_rollouts(
                 )
                 progress_callback(persisted, len(jobs), len(active))
                 last_progress_report = now
-            if active and not failures:
+            if active:
                 time.sleep(1.0)
     finally:
         for worker in workers:
             terminate_worker(worker["process"])
             if not worker["log_handle"].closed:
                 worker["log_handle"].close()
-    if failures:
-        raise RuntimeError("ALFRED rollout workers failed:\n" + "\n\n".join(failures))
-    if progress_callback is not None:
-        progress_callback(len(jobs), len(jobs), 0)
-
+    # Collect trajectories from workers that finished. A stalled/failed worker
+    # only owns whole groups (see chunk assignment above), so we simply drop any
+    # group that did not produce all group_size rollouts and keep the rest.
     trajectories: List[TrajectoryRecord] = []
     for worker_id, output_file, chunk in completed_outputs:
         records, complete = _load_worker_records(
@@ -1456,13 +1462,39 @@ def collect_parallel_rollouts(
             rollout_fingerprint,
         )
         if not complete:
-            raise RuntimeError(f"Worker {worker_id} output became incomplete: {output_file}")
+            failures.append(
+                f"worker {worker_id} output became incomplete: {output_file}"
+            )
+            continue
         trajectories.extend(records)
-    trajectories.sort(key=lambda item: (item.group_id, item.group_slot))
-    if len(trajectories) != len(jobs):
-        raise RuntimeError(
-            f"Expected {len(jobs)} trajectories, received {len(trajectories)}"
+
+    by_group: Dict[int, List[TrajectoryRecord]] = {}
+    for record in trajectories:
+        by_group.setdefault(record.group_id, []).append(record)
+    # GRPO advantages are computed within a group, so only fully-populated
+    # groups may be used; partial groups are discarded.
+    complete_groups = {
+        gid: recs for gid, recs in by_group.items()
+        if len(recs) == args.group_size
+    }
+    total_groups = len({job["group_id"] for job in jobs})
+    dropped = total_groups - len(complete_groups)
+    if dropped or failures:
+        print(
+            f"[rollout] kept {len(complete_groups)}/{total_groups} complete "
+            f"group(s); dropped {dropped} incomplete. Worker issues:\n"
+            + "\n\n".join(failures),
+            flush=True,
         )
+    if not complete_groups:
+        raise RuntimeError(
+            "ALFRED rollout produced no complete group:\n" + "\n\n".join(failures)
+        )
+
+    trajectories = [rec for recs in complete_groups.values() for rec in recs]
+    trajectories.sort(key=lambda item: (item.group_id, item.group_slot))
+    if progress_callback is not None:
+        progress_callback(len(jobs), len(jobs), 0)
     return trajectories
 
 

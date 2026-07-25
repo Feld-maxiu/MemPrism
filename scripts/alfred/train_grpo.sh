@@ -73,10 +73,10 @@ elif [[ "${START_SERVER:-1}" == "1" ]]; then
     --trust-remote-code
     --context-length 32000
     --tp-size 1
-    --dp-size 1
+    --dp-size "${TASK_DP_SIZE:-1}"
     --mem-fraction-static 0.55
   )
-  CUDA_VISIBLE_DEVICES="${MODEL_GPU:-0}" "${task_server_command[@]}" >"${OUTPUT_DIR}/task_server.log" 2>&1 &
+  CUDA_VISIBLE_DEVICES="${TASK_GPUS:-${MODEL_GPU:-0}}" "${task_server_command[@]}" >"${OUTPUT_DIR}/task_server.log" 2>&1 &
   TASK_SERVER_PID=$!
 else
   echo "[ERROR] task server is unavailable" >&2
@@ -98,10 +98,10 @@ elif [[ "${START_PHI_SERVER:-1}" == "1" ]]; then
     --trust-remote-code
     --context-length 8192
     --tp-size 1
-    --dp-size 1
+    --dp-size "${PHI_DP_SIZE:-1}"
     --mem-fraction-static 0.35
   )
-  CUDA_VISIBLE_DEVICES="${PHI_GPU:-1}" "${phi_server_command[@]}" >"${OUTPUT_DIR}/phi_server.log" 2>&1 &
+  CUDA_VISIBLE_DEVICES="${PHI_GPUS:-${PHI_GPU:-1}}" "${phi_server_command[@]}" >"${OUTPUT_DIR}/phi_server.log" 2>&1 &
   PHI_SERVER_PID=$!
 else
   echo "[ERROR] Phi server is unavailable" >&2
