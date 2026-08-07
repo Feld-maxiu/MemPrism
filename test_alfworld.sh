@@ -50,7 +50,7 @@ else
     MAX_PROMPT_LENGTH="${MAX_PROMPT_LENGTH:-5120}"
 fi
 
-MODEL_ROOT="${MODEL_ROOT:-/home/Administrator/models}"
+MODEL_ROOT="${MODEL_ROOT:-${MEMPRISM_MODEL_CACHE:-${HF_HOME:-${HOME}/.cache/memprism/models}}}"
 if [[ -n "${MODEL_PATH:-}" ]]; then
     MODEL_NAME="${MODEL_NAME:-${MODEL_PATH##*/}}"
 else
@@ -73,7 +73,7 @@ HISTORY_LENGTH="${HISTORY_LENGTH:-50}"
 NUM_CPUS_PER_ENV_WORKER="${NUM_CPUS_PER_ENV_WORKER:-0.1}"
 EVAL_DATASET="${EVAL_DATASET:-eval_in_distribution}"
 
-PROJECT_NAME="${PROJECT_NAME:-MemCompiler_alfworld}"
+PROJECT_NAME="${PROJECT_NAME:-MemPrism_alfworld}"
 EXPERIMENT_NAME="${EXPERIMENT_NAME:-eval_${MODE}_${MODEL_TAG}_seed${SEED}}"
 CKPT_DIR="${CKPT_DIR:-checkpoints/${PROJECT_NAME}/${EXPERIMENT_NAME}}"
 

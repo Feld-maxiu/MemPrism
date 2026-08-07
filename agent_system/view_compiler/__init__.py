@@ -13,7 +13,7 @@
 # limitations under the License.
 
 """
-MemCompiler Optical View Compiler  (Sections 2.3–2.5)
+MemPrism Composer and Render compatibility package
 
 Quick start::
 
@@ -50,7 +50,11 @@ from .view_types import (
     ViewAction,
     CandidateConfig,
     ALL_VIEW_ACTIONS,
+    CHECKPOINT_SCHEMA_VERSION,
+    VIEW_ACTION_SCHEMA_VERSION,
     get_action_by_index,
+    get_action_space_fingerprint,
+    validate_action_space_metadata,
     get_view_type_actions,
     get_action_space_size,
     encode_view_type,
@@ -98,7 +102,11 @@ __all__ = [
     "ViewAction",
     "CandidateConfig",
     "ALL_VIEW_ACTIONS",
+    "CHECKPOINT_SCHEMA_VERSION",
+    "VIEW_ACTION_SCHEMA_VERSION",
     "get_action_by_index",
+    "get_action_space_fingerprint",
+    "validate_action_space_metadata",
     "get_view_type_actions",
     "get_action_space_size",
     "encode_view_type",

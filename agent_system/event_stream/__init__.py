@@ -13,7 +13,7 @@
 # limitations under the License.
 
 """
-MemCompiler Event Stream Formalization (Section 2.2)
+MemPrism Recorder and Event Stream
 =====================================================
 
 The event stream E = {e_1, e_2, ..., e_T} is the sole source of truth for agent

@@ -7,8 +7,8 @@ def test_run_qwen_mind2web_eval_script_contains_expected_launcher_contract():
     content = script_path.read_text(encoding="utf-8")
 
     expected_snippets = [
-        'POLICY_MODEL="${POLICY_MODEL:-/home/Administrator/models/Qwen2.5-VL-7B-Instruct}"',
-        'MIND2WEB_DATA="${MIND2WEB_DATA:-/home/Administrator/.cache/Mind2Web_ms}"',
+        'POLICY_MODEL="${POLICY_MODEL:?Set POLICY_MODEL',
+        'MIND2WEB_DATA="${MIND2WEB_DATA:?Set MIND2WEB_DATA',
         'INDEX_PARQUET="${INDEX_PARQUET:-data/mind2web_evolvingrl_style/test.parquet}"',
         'POLICY_GPUS="${POLICY_GPUS:-0,1,2,3}"',
         'POLICY_TP="${POLICY_TP:-4}"',

@@ -3,13 +3,13 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-MIND2WEB_DATA="${MIND2WEB_DATA:-/home/Administrator/.cache/Mind2Web_ms}"
+MIND2WEB_DATA="${MIND2WEB_DATA:?Set MIND2WEB_DATA to the Mind2Web dataset root}"
 SPLITS="${SPLITS:-train}"
 PIPELINE_STEP="${PIPELINE_STEP:-prepare+B+preprocess}"
-TRAJECTORY_OUT="${TRAJECTORY_OUT:-data/memcompiler/reference_policy_mind2web_train.jsonl}"
-DISTILL_OUT="${DISTILL_OUT:-data/memcompiler/mind2web_distill_train.pt}"
-DISTILL_JSONL="${DISTILL_JSONL:-logs/memcompiler/mind2web_distill_train.jsonl}"
-PREPROCESSED_OUTPUT_DIR="${PREPROCESSED_OUTPUT_DIR:-data/memcompiler/preprocessed}"
+TRAJECTORY_OUT="${TRAJECTORY_OUT:-data/memprism/reference_policy_mind2web_train.jsonl}"
+DISTILL_OUT="${DISTILL_OUT:-data/memprism/mind2web_distill_train.pt}"
+DISTILL_JSONL="${DISTILL_JSONL:-logs/memprism/mind2web_distill_train.jsonl}"
+PREPROCESSED_OUTPUT_DIR="${PREPROCESSED_OUTPUT_DIR:-data/memprism/preprocessed}"
 PREPROCESS_PREFIX="${PREPROCESS_PREFIX:-mind2web_train}"
 PREPROCESS_DATASET_NAME="${PREPROCESS_DATASET_NAME:-mind2web}"
 TEACHER_PRESET="${TEACHER_PRESET:-deepseek}"
@@ -19,7 +19,7 @@ TEACHER_API_KEY_ENV="${TEACHER_API_KEY_ENV:-}"
 WINDOW_SUMMARY_CHANNEL="${WINDOW_SUMMARY_CHANNEL:-action_frequency}"
 CANONICAL_DISTILL="${CANONICAL_DISTILL:-}"
 
-OUTPUT_DIR="${OUTPUT_DIR:-checkpoints/planner_mind2web_minilm_d1}"
+OUTPUT_DIR="${OUTPUT_DIR:-checkpoints/memprism_router_mind2web_minilm_d1}"
 TRAIN_NPROC="${TRAIN_NPROC:-4}"
 D1_EPOCHS="${D1_EPOCHS:-3}"
 BATCH_SIZE="${BATCH_SIZE:-256}"
@@ -31,19 +31,11 @@ SEED="${SEED:-7}"
 MAX_DISTILL_RECORDS="${MAX_DISTILL_RECORDS:-}"
 
 WANDB="${WANDB:-0}"
-WANDB_PROJECT="${WANDB_PROJECT:-memcompiler-view}"
-WANDB_RUN_NAME="${WANDB_RUN_NAME:-mind2web-planner-d1}"
+WANDB_PROJECT="${WANDB_PROJECT:-memprism-view}"
+WANDB_RUN_NAME="${WANDB_RUN_NAME:-mind2web-router-d1}"
 
-set +u
-if [[ -f /home/Administrator/miniconda3/etc/profile.d/conda.sh ]]; then
-    source /home/Administrator/miniconda3/etc/profile.d/conda.sh
-    conda activate MemCompiler
-fi
-set -u
-
+# Use the Python environment and model cache configured by the caller.
 export TRANSFORMERS_OFFLINE="${TRANSFORMERS_OFFLINE:-1}"
-export HF_HOME="${HF_HOME:-/home/Administrator/models}"
-export TRANSFORMERS_CACHE="${TRANSFORMERS_CACHE:-/home/Administrator/models}"
 
 TEACHER_ARGS=()
 if [[ -n "${TEACHER_MODEL}" ]]; then
@@ -86,6 +78,7 @@ TRAIN_ARGS=(
     --distill-data "${DISTILL_DATA}"
     --stage "d1"
     --feature-mode "encoder"
+    --window-summary-channel "${WINDOW_SUMMARY_CHANNEL}"
     --output-dir "${OUTPUT_DIR}"
     --d1-epochs "${D1_EPOCHS}"
     --batch-size "${BATCH_SIZE}"
@@ -109,10 +102,9 @@ if [[ "${WANDB}" = "1" ]]; then
     )
 fi
 
-echo "[train] launching Mind2Web planner D1 SFT ..."
-# training entry: python "${REPO_ROOT}/scripts/train_memcompiler_view_planner.py"
+echo "[train] launching Mind2Web Router D1 SFT ..."
 torchrun --standalone --nproc_per_node="${TRAIN_NPROC}" \
-    "${REPO_ROOT}/scripts/train_memcompiler_view_planner.py" \
+    "${REPO_ROOT}/scripts/train_memprism_router.py" \
     "${TRAIN_ARGS[@]}" \
     "$@"
 

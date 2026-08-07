@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a trained MemCompiler view planner as an ALFWorld agent.
+"""Run a trained MemPrism view planner as an ALFWorld agent.
 
 This script evaluates the actual environment success rate instead of single-step
 exact match. At each ALFWorld step it:
@@ -75,7 +75,7 @@ from scripts.train_memcompiler_view_planner import ViewPolicyModel, load_torch  
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Evaluate a trained MemCompiler view planner in real ALFWorld rollouts.",
+        description="Evaluate a trained MemPrism Router in real ALFWorld rollouts.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--alfworld-data", default=os.environ.get("ALFWORLD_DATA", "~/.cache/alfworld"))
@@ -92,7 +92,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ray-num-cpus", type=int, default=None)
     parser.add_argument("--ray-local-mode", action="store_true")
 
-    parser.add_argument("--planner-checkpoint", type=Path, required=True)
+    parser.add_argument(
+        "--router-checkpoint",
+        "--planner-checkpoint",
+        dest="planner_checkpoint",
+        type=Path,
+        required=True,
+    )
     parser.add_argument("--d-model", type=int, default=None, help="Override checkpoint d_model if config is absent.")
     parser.add_argument("--n-heads", type=int, default=None)
     parser.add_argument("--n-layers", type=int, default=None)
@@ -101,7 +107,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
 
     parser.add_argument("--api-base", default="http://localhost:8000/v1")
-    parser.add_argument("--model-name", default="/home/Administrator/models/Qwen3-VL-8B-Instruct")
+    parser.add_argument("--model-name", default="Qwen/Qwen3-VL-8B-Instruct")
     parser.add_argument("--api-concurrency", type=int, default=32)
     parser.add_argument("--temperature", type=float, default=0.2)
     parser.add_argument("--max-new-tokens", type=int, default=256)
@@ -109,9 +115,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--mock", action="store_true", help="Use fallback admissible actions instead of calling the VLM.")
 
     parser.add_argument("--phi-backend", choices=["none", "qwen", "api", "vllm"], default="vllm")
-    parser.add_argument("--qwen-model-path", default="/home/Administrator/models/Qwen3-VL-2B-Instruct")
+    parser.add_argument("--qwen-model-path", default="Qwen/Qwen3-VL-2B-Instruct")
     parser.add_argument("--phi-api-base", default="http://localhost:8001/v1")
-    parser.add_argument("--phi-model-name", default="/home/Administrator/models/Qwen2.5-VL-7B-Instruct")
+    parser.add_argument("--phi-model-name", default="Qwen/Qwen2.5-VL-7B-Instruct")
     parser.add_argument("--phi-max-new-tokens", type=int, default=1024)
     parser.add_argument("--phi-timeout", type=int, default=300)
 
@@ -137,8 +143,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--disable-recent-trace", action="store_true")
     parser.add_argument("--save-view-dir", type=Path, default=None, help="Optional directory for rendered per-step view PNGs.")
     parser.add_argument("--save-view-every", type=int, default=1)
-    parser.add_argument("--trajectory-out", type=Path, default=Path("results/alfworld_memcompiler_planner_trajectories.jsonl"))
-    parser.add_argument("--metrics-out", type=Path, default=Path("results/alfworld_memcompiler_planner_metrics.json"))
+    parser.add_argument("--trajectory-out", type=Path, default=Path("results/alfworld_memprism_router_trajectories.jsonl"))
+    parser.add_argument("--metrics-out", type=Path, default=Path("results/alfworld_memprism_router_metrics.json"))
     parser.add_argument("--partial-out", type=Path, default=None)
     parser.add_argument("--partial-metrics-out", type=Path, default=None)
     parser.add_argument("--progress-save-every-steps", type=int, default=1)

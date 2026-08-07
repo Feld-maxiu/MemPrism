@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# EB-ALFRED evaluation with a trained MemCompiler view planner.
+# EB-ALFRED evaluation with a trained MemPrism Router.
+# Legacy filename retained so existing reproduction commands keep working.
 # Default is safe: do not start a model server unless START_SERVER=1.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EMBODIEDBENCH_ROOT="${EMBODIEDBENCH_ROOT:-${REPO_ROOT}/../EmbodiedBench}"
 EMBENCH_PY="${EMBENCH_PY:-python}"
-MEMCOMPILER_PY="${MEMCOMPILER_PY:-python}"
+MEMPRISM_PY="${MEMPRISM_PY:-${MEMCOMPILER_PY:-python}}"
+MEMCOMPILER_PY="${MEMCOMPILER_PY:-${MEMPRISM_PY}}"
 
 MODEL_NAME="${MODEL_NAME:-Qwen2.5-VL-7B-Instruct}"
 MODEL_PATH="${MODEL_PATH:-Qwen/Qwen2.5-VL-7B-Instruct}"
@@ -18,10 +20,14 @@ DP_SIZE="${DP_SIZE:-1}"
 MEM_FRACTION_STATIC="${MEM_FRACTION_STATIC:-0.55}"
 CONTEXT_LENGTH="${CONTEXT_LENGTH:-32000}"
 
-PLANNER_CHECKPOINT="${PLANNER_CHECKPOINT:-}"
-PLANNER_DEVICE="${PLANNER_DEVICE:-cpu}"
-PLANNER_TEXT_MODEL="${PLANNER_TEXT_MODEL:-sentence-transformers/all-MiniLM-L6-v2}"
-PLANNER_HISTORY_STEPS="${PLANNER_HISTORY_STEPS:-2}"
+ROUTER_CHECKPOINT="${ROUTER_CHECKPOINT:-${PLANNER_CHECKPOINT:-}}"
+PLANNER_CHECKPOINT="${PLANNER_CHECKPOINT:-${ROUTER_CHECKPOINT}}"
+ROUTER_DEVICE="${ROUTER_DEVICE:-${PLANNER_DEVICE:-cpu}}"
+PLANNER_DEVICE="${PLANNER_DEVICE:-${ROUTER_DEVICE}}"
+ROUTER_TEXT_MODEL="${ROUTER_TEXT_MODEL:-${PLANNER_TEXT_MODEL:-sentence-transformers/all-MiniLM-L6-v2}}"
+PLANNER_TEXT_MODEL="${PLANNER_TEXT_MODEL:-${ROUTER_TEXT_MODEL}}"
+ROUTER_HISTORY_STEPS="${ROUTER_HISTORY_STEPS:-${PLANNER_HISTORY_STEPS:-2}}"
+PLANNER_HISTORY_STEPS="${PLANNER_HISTORY_STEPS:-${ROUTER_HISTORY_STEPS}}"
 PHI_MODEL_NAME="${PHI_MODEL_NAME:-Qwen3.5-2B}"
 PHI_MODEL_PATH="${PHI_MODEL_PATH:-Qwen/Qwen3.5-2B}"
 PHI_SERVER_PORT="${PHI_SERVER_PORT:-8001}"
@@ -39,7 +45,7 @@ NUM_WORKERS="${NUM_WORKERS:-8}"
 WORKER_DISPLAYS="${WORKER_DISPLAYS:-1.0,1.1,1.2,1.3,1.4,1.5,1.6,1.7}"
 DOWN_SAMPLE="${DOWN_SAMPLE:-1.0}"
 N_SHOTS="${N_SHOTS:-10}"
-EXP_NAME="${EXP_NAME:-memcompiler-planner-$(date +%Y%m%d-%H%M%S)}"
+EXP_NAME="${EXP_NAME:-memprism-router-$(date +%Y%m%d-%H%M%S)}"
 RESOLUTION="${RESOLUTION:-500}"
 ENV_FEEDBACK="${ENV_FEEDBACK:-1}"
 SERVER_LOG_DIR="${SERVER_LOG_DIR:-${REPO_ROOT}/outputs/alfred/server_logs/${EXP_NAME}}"
@@ -175,10 +181,10 @@ cd "${REPO_ROOT}"
   --n_shots "${N_SHOTS}" \
   --resolution "${RESOLUTION}" \
   --env_feedback "${ENV_FEEDBACK}" \
-  --planner_checkpoint "${PLANNER_CHECKPOINT}" \
-  --planner_device "${PLANNER_DEVICE}" \
-  --planner_text_model_name "${PLANNER_TEXT_MODEL}" \
-  --planner_history_steps "${PLANNER_HISTORY_STEPS}" \
+  --router_checkpoint "${ROUTER_CHECKPOINT}" \
+  --router_device "${ROUTER_DEVICE}" \
+  --router_text_model_name "${ROUTER_TEXT_MODEL}" \
+  --router_history_steps "${ROUTER_HISTORY_STEPS}" \
   --save_view_every "${SAVE_VIEW_EVERY}" \
   --use_phi_model "${USE_PHI_MODEL}" \
   --phi_model_name "${PHI_MODEL_NAME}" \

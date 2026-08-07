@@ -119,7 +119,7 @@ export EB_ALFRED_X_DISPLAYS="${WORKER_DISPLAYS:-1.0,1.1,1.2,1.3,1.4,1.5,1.6,1.7}
 
 WANDB_ARGS=()
 if [[ "${WANDB:-0}" == "1" ]]; then
-  WANDB_ARGS+=(--wandb --wandb-project "${WANDB_PROJECT:-memcompiler-alfred-grpo}")
+  WANDB_ARGS+=(--wandb --wandb-project "${WANDB_PROJECT:-memprism-alfred-grpo}")
   WANDB_ARGS+=(--wandb-mode "${WANDB_MODE:-online}")
   [[ -z "${WANDB_ENTITY:-}" ]] || WANDB_ARGS+=(--wandb-entity "${WANDB_ENTITY}")
   [[ -z "${WANDB_NAME:-}" ]] || WANDB_ARGS+=(--wandb-run-name "${WANDB_NAME}")

@@ -71,7 +71,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ray-local-mode", action="store_true")
 
     parser.add_argument("--api-base", default="http://localhost:8000/v1")
-    parser.add_argument("--model-name", default="/home/Administrator/models/Qwen2.5-VL-7B-Instruct")
+    parser.add_argument("--model-name", default="Qwen/Qwen2.5-VL-7B-Instruct")
     parser.add_argument("--api-concurrency", type=int, default=16)
     parser.add_argument("--task-temperature", type=float, default=0.0)
     parser.add_argument("--max-new-tokens", type=int, default=256)
@@ -85,9 +85,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--mock", action="store_true")
 
     parser.add_argument("--phi-backend", choices=["none", "qwen", "api", "vllm"], default="vllm")
-    parser.add_argument("--qwen-model-path", default="/home/Administrator/models/Qwen3-VL-2B-Instruct")
+    parser.add_argument("--qwen-model-path", default="Qwen/Qwen3-VL-2B-Instruct")
     parser.add_argument("--phi-api-base", default="http://localhost:8001/v1")
-    parser.add_argument("--phi-model-name", default="/home/Administrator/models/Qwen3-VL-2B-Instruct")
+    parser.add_argument("--phi-model-name", default="Qwen/Qwen3-VL-2B-Instruct")
     parser.add_argument("--phi-max-new-tokens", type=int, default=1024)
     parser.add_argument("--phi-timeout", type=int, default=300)
 

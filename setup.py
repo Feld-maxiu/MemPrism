@@ -16,11 +16,10 @@
 import os
 from pathlib import Path
 
-from setuptools import find_packages, setup
+from setuptools import find_namespace_packages, setup
 
 version_folder = os.path.dirname(os.path.join(os.path.abspath(__file__)))
-
-with open(os.path.join(version_folder, "verl/version/version")) as f:
+with open(os.path.join(version_folder, "memprism/VERSION"), encoding="utf-8") as f:
     __version__ = f.read().strip()
 
 install_requires = [
@@ -77,19 +76,20 @@ this_directory = Path(__file__).parent
 long_description = (this_directory / "README.md").read_text()
 
 setup(
-    name="verl",
+    name="memprism",
     version=__version__,
     package_dir={"": "."},
-    packages=find_packages(where="."),
-    url="https://github.com/volcengine/verl",
-    license="Apache 2.0",
-    author="Bytedance - Seed - MLSys",
-    author_email="zhangchi.usc1992@bytedance.com, gmsheng@connect.hku.hk",
-    description="verl: Volcano Engine Reinforcement Learning for LLM",
+    packages=find_namespace_packages(
+        where=".",
+        include=["memprism*", "agent_system*", "verl*", "gigpo*", "models*"],
+    ),
+    license_files=("LICENSE", "Notice.txt"),
+    description="MemPrism: task-conditioned relational memory views for long-horizon agents",
     install_requires=install_requires,
     extras_require=extras_require,
     package_data={
         "": ["version/*"],
+        "memprism": ["VERSION"],
         "verl": ["trainer/config/*.yaml"],
         "agent_system": ["environments/env_package/eb_alfred/config/*.json"],
     },

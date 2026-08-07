@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Model path helpers for MemCompiler scripts.
+"""Model path helpers for MemPrism and inherited benchmark scripts.
 
 The training scripts accept a short model name such as
-``Qwen2.5-VL-3B-Instruct``.  We first look for a complete local checkout under
-``/home/Administrator/models`` and fall back to a Hugging Face model id.
+``Qwen2.5-VL-3B-Instruct``. They first look in a configurable local cache and
+fall back to a Hugging Face model id.
 """
 
 from __future__ import annotations
@@ -14,7 +14,10 @@ from pathlib import Path
 
 
 DEFAULT_MODEL_NAME = "Qwen2.5-VL-3B-Instruct"
-DEFAULT_MODEL_ROOT = "/home/Administrator/models"
+DEFAULT_MODEL_ROOT = os.environ.get(
+    "MEMPRISM_MODEL_CACHE",
+    os.environ.get("HF_HOME", "~/.cache/memprism/models"),
+)
 DEFAULT_HF_ORG = "Qwen"
 
 
@@ -64,7 +67,7 @@ def resolve_model_path(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Resolve MemCompiler model path")
+    parser = argparse.ArgumentParser(description="Resolve a MemPrism model path")
     parser.add_argument("--model-name", default=os.environ.get("MODEL_NAME", DEFAULT_MODEL_NAME))
     parser.add_argument("--model-root", default=os.environ.get("MODEL_ROOT", DEFAULT_MODEL_ROOT))
     parser.add_argument("--hf-org", default=os.environ.get("MODEL_HF_ORG", DEFAULT_HF_ORG))

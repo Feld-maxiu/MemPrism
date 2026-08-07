@@ -264,7 +264,7 @@ def test_run_mind2web_planner_sft_script_contains_full_offline_pipeline_contract
     content = script_path.read_text(encoding="utf-8")
 
     expected_snippets = [
-        'MIND2WEB_DATA="${MIND2WEB_DATA:-/home/Administrator/.cache/Mind2Web_ms}"',
+        'MIND2WEB_DATA="${MIND2WEB_DATA:?Set MIND2WEB_DATA',
         'TRAIN_NPROC="${TRAIN_NPROC:-4}"',
         'python "${REPO_ROOT}/scripts/run_mind2web_distill_pipeline.py"',
         '--step "${PIPELINE_STEP}"',
@@ -274,7 +274,7 @@ def test_run_mind2web_planner_sft_script_contains_full_offline_pipeline_contract
         '--window-summary-channel "${WINDOW_SUMMARY_CHANNEL}"',
         "--no-dpo",
         'torchrun --standalone --nproc_per_node="${TRAIN_NPROC}"',
-        'python "${REPO_ROOT}/scripts/train_memcompiler_view_planner.py"',
+        '"${REPO_ROOT}/scripts/train_memprism_router.py"',
         '--stage "d1"',
         '--feature-mode "encoder"',
     ]
@@ -289,8 +289,8 @@ def test_run_mind2web_planner_phi_transition_eval_script_contains_vllm_launcher_
     content = script_path.read_text(encoding="utf-8")
 
     expected_snippets = [
-        'PLANNER_CKPT="${PLANNER_CKPT:-checkpoints/planner_mind2web_phi_tau2_then_tau0_calib_lr2e6/d1_epoch_1.pt}"',
-        'POLICY_MODEL="${POLICY_MODEL:-/home/Administrator/models/Qwen2.5-VL-7B-Instruct}"',
+        'ROUTER_CKPT="${ROUTER_CKPT:-${PLANNER_CKPT:-checkpoints/planner_mind2web_phi_tau2_then_tau0_calib_lr2e6/d1_epoch_1.pt}}"',
+        'POLICY_MODEL="${POLICY_MODEL:?Set POLICY_MODEL',
         'SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-$(basename "${POLICY_MODEL}")}"',
         'POLICY_PORT="${POLICY_PORT:-8000}"',
         'POLICY_GPUS="${POLICY_GPUS:-0,1,2,3}"',
@@ -300,7 +300,7 @@ def test_run_mind2web_planner_phi_transition_eval_script_contains_vllm_launcher_
         'CUDA_VISIBLE_DEVICES="${POLICY_GPUS}" vllm serve "${POLICY_MODEL_PATH}"',
         '--served-model-name "${SERVED_MODEL_NAME}"',
         'curl -s "http://localhost:${POLICY_PORT}/health"',
-        'python "${REPO_ROOT}/scripts/evaluate_memcompiler_planner_mind2web.py"',
+        'python "${REPO_ROOT}/scripts/evaluate_memprism_router_mind2web.py"',
         '--planner-checkpoint "${PLANNER_CKPT_PATH}"',
         '--api-base "http://localhost:${POLICY_PORT}/v1"',
         '--phi-api-base "http://localhost:${POLICY_PORT}/v1"',

@@ -1,341 +1,527 @@
-# MemCompiler:面向长时程智能体记忆的任务条件光学视图编译
+# MemPrism：面向长时程智能体的任务条件光学记忆编译
+
+> 文档范围：本文描述当前代码中已经落地的 MemPrism V3，并覆盖三条已实现路径：ALFWorld、official ALFRED/EB-ALFRED 与 Mind2Web。三者共享 EventStream、144 类视图动作、确定性光学编译器和轻量视图规划器，但环境观测、Phi 事件适配、训练信号与评测协议不同。本文只陈述代码已经支持的机制，不把离线回放结果外推为在线成功率，也不把某一基准的工程规则写成通用假设。
 
 ## 1 引言
 
-基于大语言模型的长时程智能体,其决策轨迹在网页操作、软件工程、工具调用与开放环境探索等任务中已普遍跨越数十乃至数百步。在这样的规模之下,决策质量不仅取决于模型的即时推理能力,亦在相当程度上取决于它如何利用一段持续增长的交互历史。agent memory 正是在这一需求下从一个辅助性的上下文缓冲,逐步演化为决定系统能力上限的核心组件,并催生了近年围绕其结构、策略与介质的大量研究。
+长时程智能体需要在持续增长的交互历史上反复决策。随着轨迹从数步扩展到数十乃至数百步，系统面临的不再只是“是否保存了某条信息”，还包括“以什么结构把已保存的信息呈现给当前策略”。时间顺序、重复尝试、实体状态和局部依赖分别服务于不同的决策需求；如果所有步骤都消费同一种固定布局，即使所需事件已经存在于记忆中，关键关系仍可能被其他内容淹没。
 
-这些工作大致可归为三条主线。第一条关注 memory 的组织形式,将原始历史压缩为层级摘要、时间树、知识图谱或事实库等持久化结构,并在其上设计相应的检索机制。第二条将 memory 视作可训练策略,在稀疏任务奖励下学习何时写入、更新、删除与检索。第三条主线则直接深入到历史的表示介质本身:近期以 AgentOCR 为代表的 optical memory 研究表明,将交互轨迹渲染为紧凑图像并交由视觉语言模型在图像空间中直接读取,其信息密度、token 经济性与长历史稳定性均明显优于纯文本上下文。三条主线合力推动 agent memory 从被动缓冲演化为结构化、可训练且兼顾效率的子系统,也共同指出了一个此前容易被忽略的事实:历史的表示介质与组织方式本身,而不仅是 memory 的存取机制,已是一阶决定 agent 性能的变量。
+我们将这种现象称为表示错配（representation mismatch）：决策所需的历史证据存在，但工作记忆没有显化当前决策最需要的关系结构。它不同于存储失败，也不等同于检索缺失。例如，在 ALFWorld 中判断容器是否已经打开更需要实体状态链；在 ALFRED 中识别重复的无效抓取更需要按动作效果聚合；在 Mind2Web 中判断表单值、下拉选择或页面阶段是否改变，则更需要网页状态变化和最近交互的组合。固定时间线可以保存这些事件，却未必以最容易使用的方式组织它们。
 
-然而,若将视线从任何一条主线的内部移开、转而审视三者的共性,一个此前未被正面处理的问题便会浮现。无论表示介质是自然语言摘要、层级结构、事实图谱,还是紧凑的光学压缩,现有 memory 方法大都倾向于把历史收敛到某一种固定的表示家族之中,并默认后续所有决策都应在这一家族之内直接消费同一份 memory。我们对长时程基线的失败分析表明,这一假设在实际任务中并不稳固。我们计划在 WebArena、SWE-bench Verified 与 OSWorld 三个基准上,对一个配备层级 memory 的 ReAct 强基线抽取其失败轨迹并逐案审查其决策点,用以识别如下共同模式:**正确决策所需的证据既已保存在 memory 之中,亦已被检索进入工作上下文,policy 却最终未能据此作出正确动作**。在这些案例中,被检索的内容承载着必要信息,却未以当前子任务所要求的关系结构呈现:循环检测本该看到动作与后果的对齐,系统却返回一段按时间排列的自然语言摘要;root cause 定位本该沿一条因果链回溯,系统却给出一张对象级状态表。我们将这一失败模式命名为**表示错配 (representation mismatch)**,用以与既有错误分析中占主导的检索缺失、存储失败相区分。
+MemPrism 的核心思想是将长期保存的事件与每一步使用的记忆视图解耦。系统把时间有序的 EventStream 作为历史的唯一来源，不把某一张摘要图或某一种关系结构写回长期记忆。每个决策步，轻量视图规划器根据当前观测、任务目标和事件统计选择一个离散视图动作；确定性编译器再从同一事件流生成一张任务条件光学视图，供冻结的视觉语言模型（VLM）读取。系统学习的是“当前应该如何看历史”，而不是重新训练任务 VLM 或永久改写历史。
 
-表示错配并非某一种介质内部的问题,而是跨越上述所有主线的共有现象。于自然语言摘要,它表现为信息散布于段落却未被正确聚焦;于层级树与知识图谱,它表现为节点已命中但关系未被显化;于光学 memory,它表现为历史已被渲染但布局与当前子任务不匹配。换言之,只要 memory 一旦写入便以一种固定的关系结构被所有下游决策共享,无论该结构以何种介质承载,至少一类子任务都将被系统性地服务不足。进一步的分析显示,不同决策点对同一段历史所要求的关系结构往往存在质的差异:循环检测依赖时序关系,目标比较依赖状态差分,失败归因依赖动作与结果的对齐,root cause 分析则要求一条局部因果链。因此,**表示错配并非任一主线内部的工程瑕疵,而是"固定表示家族"这一跨主线共同假设的结构性后果**,也正因如此,它无法通过仅在介质层面的改进加以消除。
+选择光学视图并不意味着默认断言图像一定优于文本。这里更具体的动机是：时间条带、分组卡片、状态变化链和锚点回溯天然具有二维布局。将这些关系直接编码为空间邻近、分组、箭头和高亮，可以避免先生成一段长自然语言摘要，再要求 VLM 从线性文本中重建同样的结构。光学视图是否带来任务收益，仍需通过与固定视图及文本历史的受控实验验证。
 
-这一判断引出本文的核心主张:**memory 表示的价值不在于被固化为某一种压缩形态,而在于能否根据当前子任务动态显化最相关的关系结构**。在此视角之下,原始事件流被视作历史的唯一真实来源,每一步真正进入 policy 的表示则是从事件流中按需编译而出的关系视图。同一段历史因此得以承载多种视图,而在视图之间的选择本身,便构成了智能体决策过程的一部分。
+当前系统以四类关系视图为基础：TemporalTrace 保留时间顺序，ActionEffect 聚合同类动作的历史效果，EntityState 展示实体相关状态的变化链，DependencyChain 以最新事件为锚点组织相关上下文。视图类型与三种时间窗口、四种结果过滤器和三种粒度组合，形成 144 个联合视图动作。规划器在评测时使用贪心选择，在 grouped GRPO rollout 中从同一 144 类分布采样。
 
-一旦表示被允许随任务动态变化,所采用的介质便需要与"动态显化关系结构"这一目标协同设计。我们认为光学介质对此具有独特价值,但其价值并非继承自既有 optical memory 工作,而是源于所需呈现关系的本质:时序条带的事件排布、动作分组的层级卡片、实体状态的序列对齐、依赖链的锚点回溯,都是显式的**二维空间关系**。文本介质必须把这些空间关系线性化为 token 序列,每一组关系都需要额外的引导性措辞方可被重建,既消耗 token 预算,亦令局部强调与全局布局变得脆弱。光学介质则能以空间邻近性直接承载这些关系,允许 VLM 在视觉层面一次性捕获。由此,光学不是可有可无的工程选项,而是承载任务条件下多种关系视图的自然载体——这正是我们在方法层面坚持以光学视图作为 $\pi_{\text{task}}$ 消费表示的理由。
+三套基准用于验证同一记忆接口在不同交互形态下的适配能力。ALFWorld 是带 admissible commands 的在线文本具身环境；ALFRED 是同时包含 RGB、文本反馈和模拟器状态的在线视觉具身环境；Mind2Web 是基于网页快照和人类操作轨迹的离线回放环境。MemPrism 在三者间共享视图空间和渲染语法，但分别使用文本 Phi、同步的两阶段多模态 Phi，以及面向 HTML 差分的网页 Phi。
 
-我们将上述主张实例化为 **MemCompiler**,一个面向长时程智能体的任务条件光学视图编译框架。MemCompiler 在形式上定义一个离散的视图动作空间 $\mathcal{T} \times \mathcal{S} \times \mathcal{G}$,三个轴分别刻画视图类型(时间轨迹、动作效果、实体状态、依赖链)、历史范围与编译粒度。每一决策步,**视图规划器 (view planner)** 以当前 observation 与任务目标为条件预测视图动作,**视图编译器 (view compiler)** 继而将选定的事件子集渲染为一张布局保留的光学视图,由冻结的视觉语言模型作为下游任务策略直接消费。视图规划器的训练始终不更新 target VLM;它先以 action-conditioned view teacher 的 144 类软标签进行蒸馏得到 D1 初始化,随后在冻结 task policy、view compiler 与 event extractor 的前提下,仅对轻量 planner 执行稀疏奖励的 grouped on-policy GRPO 精调。
+本文的技术贡献可概括为三点。
 
-两项设计选择使 MemCompiler 明确有别于既有 memory 工作。其一,被适配的对象是施加于历史之上的**关系结构**,而非检索条目的子集,亦非单一介质下的固定布局。即便检索输出完全一致,不同视图仍会暴露不同的关系,从而诱发不同的 policy 行为;实验中我们将通过"固定证据子集、变化视图类型"的受控对比直接验证这一性质。其二,视图先由结构化抽取器固化关系结构,再由神经精修模块负责局部优化,最终统一渲染为光学布局;此一流程使视图类型之间的差异必然呈现于结构与视觉两个层面,而不至退化为措辞的变体或同一图像的不同标题。
+1. 我们把长时程记忆中的关系呈现建模为显式的视图决策问题，并以 EventStream—ViewAction—OpticalView 接口将长期历史与工作视图解耦。
 
-为使表示错配的分析不止于聚合成功率,我们进一步将其分解为三类正交误差,分别对应视图动作空间三个轴上的误选:**视图类型错配 (view-type mismatch)**、**范围错误 (scope error)** 与**粒度错误 (granularity error)**。这一分解提供了一套在检索中心评测之外的诊断协议,使长时程决策失败得以被归因到具体的表示决策上;它被用作聚合成功率的互补诊断,而非一项独立于其的替代指标。
+2. 我们实现了由四类关系视图、12 种范围和三种粒度组成的 144 类联合动作空间，以及跨 ALFWorld、ALFRED 和 Mind2Web 共享的确定性光学编译器。
 
-围绕上述方法与诊断,我们在 WebArena、SWE-bench Verified 与 OSWorld 三个基准之上,将 MemCompiler 与覆盖前述三条主线的固定表示 memory 基线进行系统对比,所考察的基线既包含文本摘要与层级结构,也包含以单一 optical history 为代表的光学 memory。所有比较均在上下文预算对齐的前提下进行。除聚合成功率之外,实验设计专门围绕本文核心主张展开两类对照。其一为受控对比:在相同检索证据子集之下仅变化视图类型,以此分离"视图本身"与"检索及介质"各自对下游性能的贡献。其二为沿视图动作空间三轴展开的系统消融,以检验最优视图配置在子任务之间是否存在系统性差异,并由此判断任何单一固定配置——无论其介质为文本抑或光学——是否足以匹配任务条件下的动态选择。
+3. 我们为三类输入建立基准条件事件适配器，并提供从动作条件软标签监督初始化到 ALFWorld/ALFRED grouped GRPO 的训练路径；Mind2Web 当前使用离线专家轨迹上的视图教师监督训练。
 
-综上,本文的主要贡献可概括为以下三点。
+## 2 统一方法
 
-1. 我们把**表示错配**确立为长时程 agent memory 中一类跨越介质的独立失败模式,其特征是正确证据已被检索入上下文,但关系结构与当前子任务不匹配。我们进一步论证这一模式源于"固定表示家族"这一跨主线共同假设,因此无法以检索或存储误差解释,亦无法通过仅在介质层面的改进加以消除。
+### 2.1 问题设定与决策流程
 
-2. 我们提出 **MemCompiler**,一个以任务条件下的关系视图编译取代固定 memory 表示的框架。它以离散视图动作空间与可训练视图规划器将"如何看历史"显式纳入智能体的决策链条;在方法层面,我们进一步以光学视图作为多种关系结构的统一载体,借助视觉通道对二维空间关系的天然敏感性,把关系的动态显化与介质的紧凑承载统一起来。
-
-3. 我们给出**表示错配沿类型、范围、粒度三轴的分解**及其评测协议,并在三个长时程基准上设计了受控对比与系统消融,以检验任务条件下的多光学视图在预算对齐条件下相对各类固定视图基线(含文本摘要、层级结构与单一光学 history)的优势。
-
-## 2 方法
-
-本节展开 MemCompiler 的完整定义。2.1 先给出整体决策过程与两条结构性不变量,为其后各模块设定接口;2.2 将交互历史形式化为事件流,以其作为所有光学视图的唯一来源;2.3 定义施加于事件流之上的视图动作空间;2.4 与 2.5 分别给出四类视图的形式化目标及其光学编译器的具体实现;2.6 介绍规划器的学习过程;2.7 刻画表示错配误差的形式化;2.8 最后讨论推理流程与复杂度。
-
-### 2.1 框架总览与决策过程
-
-MemCompiler 将长时程智能体的单步决策重构为两个串联阶段:**光学视图编译**与**视觉任务执行**。给定时刻 $t$ 的 observation $o_t$、任务目标 $g$ 以及截至该时刻的原始事件流 $\mathcal{E}_{\le t}$,系统先产出一个视图动作 $a_t^{\text{view}} \in \mathcal{A}^{\text{view}}$,视图编译器据此将选定的事件子集渲染为光学视图 $V_t$,最终由一个视觉语言模型充当任务策略,在 $V_t$ 之上决定环境动作 $a_t^{\text{env}}$。该过程可紧凑地写作
+在第 \(t\) 个任务决策点，智能体拥有当前观测 \(o_t\)、任务目标 \(g\) 和此前事件流 \(\mathcal{E}_{<t}\)。MemPrism 先编码紧凑状态特征，选择视图动作并编译历史：
 
 $$
-z_t = \mathrm{Enc}(o_t, g, \mathcal{E}_{\le t}),
-\quad
-a_t^{\text{view}} = \pi_{\text{view}}(z_t),
-\quad
-V_t = \mathcal{C}_{\text{opt}}(\mathcal{E}_{\le t}, a_t^{\text{view}}),
-\quad
-a_t^{\text{env}} = \pi_{\text{task}}(o_t, g, V_t),
+z_t=\mathrm{Enc}\!\left(o_t,g,\mathrm{Summary}(\mathcal{E}_{<t})\right),
 $$
 
-其中 $\pi_{\text{view}}$ 为视图规划器,$\mathcal{C}_{\text{opt}}$ 为光学视图编译器,$\pi_{\text{task}}$ 则是消费光学视图的视觉任务策略。环境执行 $a_t^{\text{env}}$ 之后返回新的 observation 与反馈,对应事件被追加至事件流,即 $\mathcal{E}_{\le t+1} = \mathcal{E}_{\le t} \cup \{e_{t+1}\}$。
-
-这一流程与引言所批评的**固定表示家族—检索—执行**范式之间存在一条根本差异。后者默认历史一旦写入即以某种固定表示被所有下游决策共享,任务差异完全由检索或操作策略吸收;MemCompiler 则解除了这一隐含契约,使进入 $\pi_{\text{task}}$ 的 memory 表示 $V_t$ 不再是 memory 子系统的固定输出,而是 $\pi_{\text{view}}$ 每一步重新作出的任务条件决策。由此,"如何看历史"与"在历史之上做什么"被解耦为两个可各自优化的问题:前者对应表示策略,后者对应行动策略。$V_t$ 以光学而非文本形式被消费,这一选择沿袭引言中关于二维空间关系的论证——表格对齐、箭头依赖与局部高亮等关系若经线性文本呈现,会被拉平为 token 序列,而在 VLM 所处理的图像空间中则可被视觉通道一次性捕获。这一设计的技术细节将在 2.5 节进一步展开,其必要性亦将由实验中光学视图与等预算文本视图的对照加以检验。
-
-在上述架构之下,系统维持两条结构性不变量。其一,事件流 $\mathcal{E}$ 是历史的唯一真实来源:任何光学视图都可在任意时刻从 $\mathcal{E}$ 重新编译出来,视图之间的一致性由底层事件流担保,而不依赖任何高层结构或已渲染产物的持久稳定性。这一性质使 MemCompiler 在机制层面区别于以固定高层结构(摘要、树、图)作为唯一真相来源的方法:在后一类方法中,一旦该结构与当前子任务不匹配,唯一的补救便是重建整个结构。其二,编译过程 $\mathcal{C}_{\text{opt}}$ 幂等且无副作用:$V_t$ 不写回 $\mathcal{E}$,某一步视图选择上的错误因此不会污染 memory substrate,尽管我们承认它仍可能通过一个错误的环境动作间接改变后续事件流。两条不变量共同确保"视图"是一种工作表示而非长期状态,后续各模块据此展开。
-
-### 2.2 事件流形式化
-
-我们将智能体的交互轨迹建模为一段时间有序的事件序列
-
 $$
-\mathcal{E} = \{e_1, e_2, \ldots, e_T\},
-\quad
-e_t = (o_t, a_t, y_t, r_t, m_t),
+a_t^{\mathrm{view}}\sim\pi_{\mathrm{view}}(\cdot\mid z_t),\qquad
+V_t=\mathcal{C}_{\mathrm{opt}}\!\left(\mathcal{E}_{<t},a_t^{\mathrm{view}},g\right).
 $$
 
-其中 $o_t$ 为 observation,$a_t$ 为该步执行的环境动作,$y_t$ 为动作结果或工具返回,$r_t$ 为奖励或任务信号,$m_t$ 则收纳时间戳、对象 ID、模块标签等元信息。为使不同光学视图能从同一事件流中抽取出结构各异的关系,我们进一步为每个事件构造一段轻量的结构化描述
+任务策略随后根据当前任务输入和编译视图产生环境动作：
 
 $$
-\tilde{e}_t = (\textsf{time},\ \textsf{entity},\ \textsf{act\_type},\ \textsf{outcome\_type},\ \Delta s_t,\ \textsf{tags}),
+a_t^{\mathrm{env}}
+=\pi_{\mathrm{task}}\!\left(X_t,g,H_t^{\mathrm{text}},V_t\right),
 $$
 
-其中 $\textsf{entity}$ 标识事件涉及的对象或模块,$\textsf{act\_type}$ 将动作归入点击、输入、修改、提交、检索、修复等离散类别,$\textsf{outcome\_type}$ 归入三类互斥标签:$\textsf{exception}$ 仅限环境异常(如网页 error),$\textsf{state\_update}$ 表示产生可观测的状态变化(有有效 delta),$\textsf{no\_observed\_change}$ 表示无有效 delta 且无信息增益,$\Delta s_t$ 记录可观测的状态变化,$\textsf{tags}$ 则是用于范围索引的可组合标签。$\tilde{e}_t$ 由一个轻量的事件标注函数 $\phi$ 在线产出,即 $\tilde{e}_t = \phi(e_t)$。本文实现中,$\phi$ 采用 schema-constrained 的小型指令模型作为主抽取器(默认候选为 Qwen3-1.7B),确定性规则仅负责字段规范化、硬信号校验与模型输出缺失时的回退;其具体形式因基准而异,细节留至 2.5 节与附录。即便 $\phi$ 在个别字段上出错,误差亦不会扩散至原始事件——$\mathcal{C}_{\text{opt}}$ 在任何需要的时刻都可回退至 $e_t$ 本身。
+其中 \(X_t\) 是基准相关的当前观测：ALFWorld 使用文本观测，ALFRED 使用当前 RGB 与文本观测，Mind2Web 使用紧凑网页快照。\(H_t^{\mathrm{text}}\) 是各评测脚本保留的短期文本历史，它补充最邻近的动作和反馈；\(V_t\) 负责组织更长范围的结构化事件。
 
-值得强调的是,事件流本身并不预先施加任何关系结构:它既不排序为因果链,亦不聚合为状态表,仅维护原子事件及其结构化元数据。带关系结构的视图均不在此处被固化,而由 $\mathcal{C}_{\text{opt}}$ 在编译时依据当前任务显式构造,并在其上被渲染为光学图像。这一选择正是 2.1 节"视图是工作表示而非长期状态"在数据层面的具体实现,也构成引言所反对的"固定表示家族"之反面。
+在线环境与离线回放在动作之后分叉：
+
+$$
+\text{online:}\quad
+(o_{t+1},r_t,m_t)=\mathrm{EnvStep}(a_t^{\mathrm{env}}),
+$$
+
+$$
+\text{offline replay:}\quad
+(o_{t+1},a_t^{\mathrm{ref}})=\mathrm{DatasetStep}(t+1).
+$$
+
+ALFWorld 和 ALFRED 执行模型动作并把真实环境结果写入事件流。Mind2Web 当前不执行真实浏览器动作：模型输出只用于与人类 gold action 比较，下一快照仍来自数据集；EventStream 追加的也是专家动作及其前后网页状态。这一 teacher-forced 设计保证不同模型看到同一历史，但它不是闭环网页控制。
+
+系统维持两条不变量。第一，EventStream 是历史的唯一真实来源，任意视图都可从事件流重新编译。第二，编译结果不写回事件流；错误的视图选择可能影响当前任务动作，但不会直接篡改已经保存的历史事件。
+
+### 2.2 统一事件流与基准条件 Phi
+
+#### 2.2.1 原始事件与结构化事件
+
+三套适配器都把一次已发生的交互保存为原始五元组：
+
+$$
+e_t=(o_t^{-},a_t,y_t^{+},r_t,m_t),
+$$
+
+其中 \(o_t^{-}\) 是动作前观测，\(a_t\) 是已执行动作或离线专家动作，\(y_t^{+}\) 是动作后观测或结果，\(r_t\) 是环境奖励或离线步骤标签，\(m_t\) 保存时间戳、数据集标识、目标实体、成功标志和其他适配器元数据。原始事件始终保留，使结构化抽取失败时仍可回退到原记录。
+
+Phi 和确定性校验器把原始事件投影为：
+
+$$
+\tilde e_t=
+(\textsf{time},\textsf{entity},\textsf{act\_type},
+\textsf{outcome\_type},\Delta s_t,\textsf{tags},
+\mathcal{B}_t,I_t,\mathcal{C}_t),
+$$
+
+其中 \(\mathcal{B}_t\)、\(I_t\) 和 \(\mathcal{C}_t\) 分别是可选实体框、事件图像和实体 crop。状态变化采用稀疏键值对：
+
+$$
+\Delta s_t=\{(k_j,v_j^{\mathrm{new}})\}_{j=1}^{n_t}.
+$$
+
+Phi 输出只需要 key 和 new value，不需要 old value。内部 StateDiff 类型为兼容其他数据源保留可选 old value，但当前核心渲染不依赖它。EventStream 为每个 key 维护最近值，删除空 key、无效值和完全重复项，并用有效 delta 对结果类型做一致性校验。
+
+通用结果类型为 exception、state_update 和 no_observed_change。在线路径通常按下式对齐：
+
+$$
+\textsf{outcome\_type}=
+\begin{cases}
+\textsf{exception},&\text{环境明确报告异常或动作失败};\\
+\textsf{state\_update},&\text{存在有效的新状态值};\\
+\textsf{no\_observed\_change},&\text{其他情况}.
+\end{cases}
+$$
+
+Mind2Web 是例外：离线数据中的每个专家步骤都被视为有效网页交互，因此除显式崩溃文本外保留 state_update 结果类型，即使 Phi 没抽取出特定 delta。这样不会把“网页步骤存在”错误等同于“六类语义 key 中必有一项变化”。
+
+#### 2.2.2 ALFWorld：文本事件抽取
+
+ALFWorld 的原始观测、admissible commands 和环境结果均为文本。Phi 采用单阶段 JSON 抽取，根据动作前文本、动作和结果文本输出 entity、act_type 与 delta_s。规则层负责动作类型、显式异常和实体提示等硬信号；模型负责补充语义状态变化。典型状态包括 location、held_object 和以对象名称为 key 的容器或物体状态：
+
+    go to drawer 1
+      location -> drawer 1
+      drawer 1 -> closed
+
+    take toiletpaper from drawer 2
+      held_object -> toiletpaper
+      toiletpaper -> removed from drawer 2
+
+ALFWorld 没有 RGB 实体定位，因此结构化事件通常不包含 bbox 或 crop。其光学视图是由文本事件编译得到的二维记忆图，而不是环境相机画面。
+
+#### 2.2.3 ALFRED：同步的两阶段多模态抽取
+
+ALFRED 适配器在动作前后原子复制 RGB、元数据和实例检测，并记录帧哈希与元数据指纹。对于 find 类动作，若元数据已经变化而 RGB 哈希仍与动作前相同，环境至多执行两次 no-op 刷新。刷新后仍无法确认同步时，事件被标记为 stale frame，保留语义事件但跳过视觉定位。“动作前后图像相同”本身不是失败条件，因为合法动作也可能不产生明显相机变化。
+
+当前 ALFRED 配置使用两阶段 Phi。第一阶段只输出 entity、act_type 和 delta_s；act_type 从当前动作名称复制最短动词短语，例如 pick up、put down、turn on 或 turn off。对象特定状态优先使用规范化实体名作为 key，同时保留 held_object 表示智能体持物状态：
+
+    pick up the Ladle
+      held_object -> ladle
+      ladle -> be held
+
+    put down the object in hand
+      held_object -> none
+      ladle -> on table
+
+    turn on the Faucet
+      faucet -> on
+
+对于 EB-ALFRED，主实体必须与动作名称解析出的目标一致。last_action_success 为 0/false，或环境反馈明确包含 invalid、failed、failure、unsuccessful 时，事件被覆盖为 exception 且 delta 强制清空。系统不会仅因动作前后文本或图像相同而清空 delta。这一规则防止失败动作把 held_object=none 等假状态写入记忆。
+
+第二阶段只对第一阶段产生并通过校验、且在动作后文本中仍可见的候选实体做视觉定位，最多保留三个。定位模型输出：
+
+$$
+[x_{\mathrm{left}},y_{\mathrm{top}},x_{\mathrm{right}},y_{\mathrm{bottom}}],
+$$
+
+坐标使用左上角为原点的 \(0\) 到 \(1000\) 归一化坐标系，再按图像宽高换算为像素。解析器拒绝非 JSON、非候选实体、重复实体、非数值坐标、退化框和越界框。定位失败只会令 \(\mathcal{B}_t\) 与 \(\mathcal{C}_t\) 为空，不能修改第一阶段的实体、动作类型或 delta。
+
+#### 2.2.4 Mind2Web：网页状态差分
+
+Mind2Web 的 Phi 输入不是整页原始 HTML。适配器优先使用 cleaned_html，并围绕正负候选元素的 backend_node_id 截取局部窗口；若 cleaned_html 不可用，则回退到 html_context snippets 或可序列化观测。当前事件被规范化为：
+
+$$
+e_t^{\mathrm{web}}=
+(\textsf{before\_clean\_html},
+\textsf{action},
+\textsf{after\_clean\_html}).
+$$
+
+动作被规范化为 op、target 和 value。Phi 只允许使用六个固定 delta key：
+
+$$
+\mathcal{K}_{\mathrm{web}}={
+\textsf{page\_state},
+\textsf{overlay\_state},
+\textsf{field\_value},
+\textsf{choice\_value},
+\textsf{result\_state},
+\textsf{workflow\_state}
+\}.
+$$
+
+它们分别表示页面/主内容变化，菜单或弹窗开关，输入字段值，选择控件值，结果列表变化和任务流程阶段变化。TYPE 通常产生 field_value，SELECT、单选、复选或建议项选择通常产生 choice_value，导航或主要内容切换产生 page_state。校验器会丢弃固定集合之外的 key 和空 new value。
+
+网页动作元数据中的 op、target 和 value 被视为硬证据：规则层据此确定 entity 与 act_type；语义 delta 仍由 Phi 在固定六类 key 内抽取，并接受稀疏性与有效值校验。与 ALFRED 不同，Mind2Web 不做图像 bbox 抽取，因为当前回放路径的结构化历史来自 HTML 快照和候选元素，而不是动作后相机帧。
 
 ### 2.3 视图动作空间
 
-把"如何看历史"这一决策重新纳入 policy 的决策链,首先需要为其设定一个定义域。我们将视图动作空间定义为三轴的笛卡尔积
+视图动作写为：
 
 $$
-\mathcal{A}^{\text{view}} = \mathcal{T} \times \mathcal{S} \times \mathcal{G},
+a_t^{\mathrm{view}}=(\tau_t,w_t,c_t,\gamma_t)
+\in\mathcal{T}\times\mathcal{W}\times\mathcal{O}\times\mathcal{G}.
 $$
 
-分别刻画视图类型、历史范围与编译粒度。
-
-**视图类型** $\mathcal{T}$ 用以覆盖长时程决策中常见的关系结构。我们选择一个紧凑的四元集合
+四个轴分别为：
 
 $$
-\mathcal{T} = \{\textsf{TemporalTrace},\ \textsf{ActionEffect},\ \textsf{EntityState},\ \textsf{DependencyChain}\},
+\mathcal{T}=
+\{\textsf{TemporalTrace},\textsf{ActionEffect},
+\textsf{EntityState},\textsf{DependencyChain}\},
 $$
 
-其中各类型依次对应时间—动作—结果—状态变化序列、动作模式—尝试次数—结果历史、实体—属性变化序列,以及锚点事件—关联历史事件链,其形式化将在 2.4 节展开。这一集合被有意定位为**可操作的最小覆盖集**,而非穷尽式分类,其合理性由两条原则支撑。一是**正交性**:任意两种类型在其主导关系结构上均不可互相退化。二是**覆盖性**:我们将结合 pilot study 中的表示错配失败案例逐案归类,检验四类是否能覆盖主要错配模式,未被覆盖的少数案例将在附录中报告。
-
-**历史范围** $\mathcal{S}$ 是作用于事件流的可组合过滤器 $\sigma \colon \mathcal{E}_{\le t} \to \mathcal{E}_\sigma \subseteq \mathcal{E}_{\le t}$,参数化为两项互相正交的选择。时间窗口 $w \in \{k_1, k_2, \text{all}\}$ 决定保留最近若干步或全部历史;结果过滤 $c \in \{\text{all},\ \text{exception},\ \text{state\_update},\ \text{no\_observed\_change}\}$ 决定是否按 $\textsf{outcome\_type}$ 进一步筛选。两者组合给出 $\sigma = (w, c)$。
-
-我们不将开放世界实体选择纳入视图动作空间。事件中的 $\textsf{entity}$ 字段仍由标注函数 $\phi$ 轻量抽取,但仅作为渲染阶段的视觉提示使用:当某一事件涉及的实体与当前 observation、任务目标或最近动作目标存在重叠时,渲染器可对该事件进行局部高亮,而不会据此删除其他事件。由此,实体信息帮助视觉注意力分配,但不改变 MemCompiler 的核心视图动作空间。
-
-**粒度** $\mathcal{G} = \{\text{coarse}, \text{medium}, \text{fine}\}$ 控制事件在光学视图内部的压缩程度:coarse 偏向类别聚合与关键转折点的保留,medium 保留完整结构同时合并冗余条目,fine 不作压缩,只对原始事件重组布局。
-
-三个轴全部离散化,使 $\pi_{\text{view}}$ 可直接建模为一个 144 类 categorical policy,避免对连续表示空间作过早的承诺。在本文的具体配置之下,$|\mathcal{A}^{\text{view}}| = 4 \times 3 \times 4 \times 3 = 144$,规模远小于典型检索 top-$k$ 组合所面临的爆炸。实现中仍可从 144 类联合分布边缘化得到 $\tau,\sigma,\gamma$ 三个轴上的诊断指标。
-
-### 2.4 视图类型的形式化与编译目标
-
-视图动作 $a_t^{\text{view}} = (\tau, \sigma, \gamma)$ 给定之后,视图编译器先以 $\sigma$ 过滤事件流得到 $\mathcal{E}_\sigma = \sigma(\mathcal{E}_{\le t})$,再按 $\tau$ 与 $\gamma$ 执行相应的抽取与渲染。为便于对照,表 1 概括四类视图的主导关系与典型子任务,下文再分别给出形式化。
-
-| 视图类型 | 主导关系 | 典型子任务 |
-|---|---|---|
-| TemporalTrace | 时间—动作—outcome—delta 序列 | 循环检测、进度追踪、首次偏离定位 |
-| ActionEffect | (动作类型+实体)→尝试次数→outcome/delta | 失败归因、无效操作识别、重复检测 |
-| EntityState | 实体→属性变化序列 | 状态追踪、目标比较、对象生命周期分析 |
-| DependencyChain | 锚点事件→关联历史事件链 | root cause 定位、失败传播分析、上下文回溯 |
-
-**TemporalTrace 视图**按时间顺序呈现事件的主导属性,用以保留事件的先后关系与转折点位置。其 key 为时间/步数,value 为动作 + outcome_type + 可选 delta:
-
 $$
-V^{\textsf{TemporalTrace}} = \mathrm{Render}_{\text{tt}}\big(\mathrm{SortByTime}(\mathcal{E}_\sigma),\ \gamma\big).
+\mathcal{W}=\{\textsf{recent\_short}(6),
+\textsf{recent\_long}(10),\textsf{all}\},
 $$
 
-粒度 $\gamma$ 在此处控制两件事:是否按 $\textsf{outcome\_type}$ 聚合连续的同类事件,以及是否保留 $\textsf{tags}$ 高亮。典型表示形式如:Step 1 | go sink | state_update | agent.location → sink;Step 3 | put mug cab | no_observed_change | -。
-
-**ActionEffect 视图**不关心事件的先后顺序,而以"动作类型 + 实体"为 key 将历史重新组织为按动作模式分组的视图。每个 (action_type, entity) 对收集该模式下的所有尝试,value 为尝试次数及每次的 outcome_type / delta:
-
 $$
-V^{\textsf{ActionEffect}} = \mathrm{Render}_{\text{ae}}\big(\mathrm{GroupByActionEntity}(\mathcal{E}_\sigma),\ \gamma\big),
+\mathcal{O}=
+\{\textsf{all},\textsf{exception},
+\textsf{state\_update},\textsf{no\_observed\_change}\},
 $$
 
-$\gamma$ 在此处决定是否折叠重复出现的 outcome 对。典型表示形式如:clean + mug: attempt 1 → state_update: mug.state → clean;put + mug: attempt 1 → no_observed_change, attempt 2 → state_update: mug.location → cabinet。
-
-**EntityState 视图**以实体为 key,将历史重新组织为各实体 key → new_value 的变化序列。它不需要 old_value——之前的值可以从同一 entity/key 的历史 new_value 序列中自然推导。若记从 $\mathcal{E}_\sigma$ 抽取的状态变化集为 $\Delta = \bigcup_{e \in \mathcal{E}_\sigma} \Delta s_e$:
-
 $$
-V^{\textsf{EntityState}} = \mathrm{Render}_{\text{es}}(\Delta,\ \gamma),
+\mathcal{G}=\{\textsf{coarse},\textsf{medium},\textsf{fine}\}.
 $$
 
-渲染器按实体聚类、按属性对齐、按时间排列,$\gamma$ 控制时间轴的采样密度。典型表示形式如:
-
-```
-mug:
-  location: table → sink → cabinet
-  state: dirty → clean
-agent:
-  location: kitchen → sink → cabinet
-  holding: - → mug → -
-```
-
-**DependencyChain 视图**以锚点事件为 key,围绕该锚点从事件流中回溯关联的历史事件,以揭示事件的依赖上下文。锚点事件通常是:最新事件、最近的 exception、最近的 no_observed_change、最近涉及 task entity 的事件、或最近重复出现的动作/实体事件。它不是 outcome_type → events 的聚合,而是 current event → related previous events 的回溯。具体地,我们在结构化抽取阶段引入一个依赖回溯算子 $\kappa$:自锚点事件出发,沿 $\textsf{entity}$ 共享与 $\Delta s$ 依赖反向搜索,于 $\mathcal{E}_\sigma$ 内得到一组关联事件及链接类型:
+时间窗口与结果过滤器共同构成 12 种 scope，因此联合空间大小为：
 
 $$
-V^{\textsf{DependencyChain}} = \mathrm{Render}_{\text{dc}}\big(\kappa(\mathcal{E}_\sigma, o_t, g),\ \gamma\big).
+|\mathcal{A}^{\mathrm{view}}|=4\times3\times4\times3=144.
 $$
 
-$\kappa$ 的职责被有意收紧为**关系结构的暴露**,而非因果判断:它仅沿事件依赖结构化地排列候选上游事件,既不输出关于 root cause 身份的最终结论,也不引入任何未来信息或任务标签。最终的 root cause 认定仍由下游 $\pi_{\text{task}}$ 在光学视图之上作出。链接类型包括:same_entity(同实体)、state_update_context(状态更新上下文)、prior_state_update(先前状态更新)、same_action_entity(同动作+实体)。典型表示形式为一张锚点事件—关联历史事件表:
+训练和推理始终在 144 类联合分布上进行，三个轴的边缘分布只用于诊断。开放世界实体选择不属于该动作空间；active entity 仅可作为渲染高亮提示，不能删除其他事件。
 
-| Anchor Step | Anchor Action | Anchor Outcome | Linked Step | Link Type | Linked Event Summary |
-|---|---|---|---|---|---|
-| Step 10 | put mug in cabinet | no_observed_change | Step 8 | same_entity: mug | take mug → agent.holding = mug |
-| | | | Step 7 | state_update_context | go cabinet → agent.location = cabinet |
-| | | | Step 5 | prior_state_update | clean mug → mug.state = clean |
-| | | | Step 3 | same_action_entity | put mug in cabinet → no_observed_change |
-
-四类视图共享同一输入 $\mathcal{E}_\sigma$,然而其抽取算子(分别为排序、按动作实体分组、$\Delta s$、$\kappa$)与渲染器 $(\mathrm{Render}_{\text{tt}}, \mathrm{Render}_{\text{ae}}, \mathrm{Render}_{\text{es}}, \mathrm{Render}_{\text{dc}})$ 各不相同,最终产出的是结构层面真正有差异的对象:每一类都对应一种二维布局模板,使其在图像空间中的视觉形态亦明显可分。这一形式化从机制上保证 2.7 节定义的视图类型错配刻画的是**关系结构层面的偏差**,而非文字表述上的差异或同一图像的不同标题。
-
-### 2.5 光学视图编译器的实现
-
-上一节给出了视图的形式化目标,接下来需要将这些目标落到一条可复现的编译管线之上。$\mathcal{C}_{\text{opt}}$ 采用**结构抽取—神经精修—光学渲染**的三阶段管线,从而在同一条管线之内同时控制视图类型之间的关系差异、视觉差异与 token 预算。此一管线的设计呼应引言第六段提出的介质要求:关系结构需由确定性的程序化过程硬性担保,视觉形态需在图像空间中直接承载二维关系,而不先经由长文本中介。
-
-**结构化抽取器** $\mathcal{C}_{\text{ext}}$ 位于管线最上游。给定 $(\mathcal{E}_\sigma, \tau, \gamma)$,它执行 2.4 节对应类型的抽取算子,产出一个中间结构化对象:TemporalTrace 下为有序事件列表,ActionEffect 下为按动作实体分组的尝试记录集,EntityState 下为实体—属性变化序列,DependencyChain 下为锚点—关联事件表。关系结构的构造被完全交由 $\mathcal{C}_{\text{ext}}$ 完成,其目的在于使视图类型间的结构差异可由程序性步骤硬性担保,而不依赖语言模型的生成质量,亦杜绝 $\mathcal{C}_{\text{opt}}$ 内部引入任何超出 $\mathcal{E}_\sigma$ 的事件或判断。
-
-**神经精修模块** $\mathcal{C}_{\text{ref}}$ 承接中间对象,仅承担三项受限任务:冗余条目的合并、关键区域的高亮,以及简短标签的生成。它不改变中间对象的关系结构,也不会引入任何不曾出现于 $\mathcal{E}_\sigma$ 的事件;在采样温度固定为零的条件下,其输出在同一输入下完全可复现。实现上,我们以一个独立训练的 7B 指令模型担任 $\mathcal{C}_{\text{ref}}$,并通过显式解码模板约束其输出布局。
-
-**光学渲染模块** $\mathcal{R}$ 将中间结构化对象与神经精修模块产出的标签拼装为最终的二维光学图像 $V_t$。四类视图各自对应一套光学布局模板:TemporalTrace 采用横向时序条带配合事件徽章,ActionEffect 采用按(动作类型+实体)分组的尝试次数卡片,EntityState 采用按实体聚类的属性变化序列表,DependencyChain 采用锚点事件—关联历史事件表。这些模板共同构成一组有限的结构原语——表格、分栏、箭头、列表与高亮区——在渲染阶段被直接组装为图像,而不先经过长文本中介。下游 $\pi_{\text{task}}$ 采用开源视觉语言模型(默认配置为 7B 或 13B 级别的 VLM),在图像空间中直接解读 $V_t$。
-
-**对单一光学表示的结构性分离**。将视图最终以图像呈现并不意味着 MemCompiler 在介质层面与既有 optical memory 工作共享同一设计;两者在两方面存在结构性分离。第一,后者倾向于把整段历史渲染为一张统一布局的图像,各决策步复用同一光学产物;MemCompiler 则在每步根据视图动作重新编译,使同一段历史得以按需呈现为四种结构不同的光学形态。第二,后者的视觉形态由历史本身决定,MemCompiler 的视觉形态则由视图类型决定:时间轨迹、动作效果、实体状态、依赖链之间的**视觉差异**是方法设计的一部分,而非渲染产物的副作用。由此,MemCompiler 所引入的"多视图"不是在单一 optical history 之上的模板扩充,而是对"表示介质不应固定承载单一关系结构"这一主张的方法实例化。
-
-**预算对齐**。我们对光学布局中结构原语所覆盖的视觉区域与等效 token 预算作了校准,使得在相同 $\sigma$ 与 $\gamma$ 条件下,任意 $\tau \in \mathcal{T}$ 的最终视图在 VLM 输入的视觉 token 数上落于 $\pm 15\%$ 区间之内。此一校准构成 2.3 节与 2.8 节所述预算对齐比较的基础,其实际生效情况将在实验中作经验报告。
-
-**幂等性**。在 $(\mathcal{E}_\sigma, \tau, \gamma)$ 给定的条件下,$\mathcal{C}_{\text{opt}}$ 的输出具有确定性:结构化抽取器与光学渲染模块本身是确定性函数,$\mathcal{C}_{\text{ref}}$ 的采样温度固定为零。由此,光学视图本身可复现,2.6 节的离线监督信号也得以建立在稳定的基础之上。
-
-### 2.6 视图规划器与训练
-
-视图编译器定义了"给定动作如何生成视图",下一步所要回答的则是"在每一步如何选出合适的动作"。这正是视图规划器 $\pi_{\text{view}}$ 的职责。
-
-**规划器结构**。编码器 $\mathrm{Enc}$ 是一个轻量 Transformer,消费当前 observation 的摘要、任务目标、事件流末端的滑动窗口摘要,以及少量全局统计特征(如失败事件占比、状态变化占比、实体数与步数统计)。我们刻意不把完整事件流喂给 $\mathrm{Enc}$,一旦如此,规划器本身便会退化为一个重型上下文处理器,2.8 节所讨论的复杂度结论亦将随之失效。
+编译器包含两个覆盖保护。第一，它会从完整事件流中补回与任务目标词项直接匹配的事件。第二，DependencyChain 无论 scope 如何都会保留最近两个事件作为当前上下文。因此，代码中的 scope 是主要选择范围，而不是绝对排他的硬掩码：
 
 $$
-z_t = \mathrm{Enc}(o_t, g, \mathcal{E}_{\le t}).
+\widehat{\mathcal{E}}_t=
+\mathrm{Merge}\!\left(
+\sigma_{w_t,c_t}(\mathcal{E}_{<t}),
+\mathrm{TaskRelevant}(\mathcal{E}_{<t},g),
+\mathrm{RecentContext}(\mathcal{E}_{<t},\tau_t)
+\right).
 $$
 
-当前实现将 $\pi_{\text{view}}$ 设为 144 类联合分类器,直接输出完整视图动作空间上的 categorical 分布
+这两个保护不增加动作维度，但应在实验消融中与纯 scope 过滤区分开来。
+
+### 2.4 四类光学视图与统一渲染语法
+
+四类视图共享同一结构化事件流，但使用不同的确定性抽取器和渲染器。
+
+| 视图 | 组织键 | 主要显示内容 | 粒度作用 |
+| --- | --- | --- | --- |
+| TemporalTrace | step/time | action、outcome、changes | coarse 合并较早的同实体同结果事件；medium 保留近期、变化与异常；fine 保留完整顺序 |
+| ActionEffect | action group + entity | 历次 attempt、outcome、effect | coarse/medium 分别限制每组展示 4/6 次，fine 保留更多尝试 |
+| EntityState | entity + delta key | new value 的时间变化链 | 聚焦 scope 内最近的有效状态变化，并受最大行数约束 |
+| DependencyChain | latest anchor | 立即前驱、同实体或共享 delta key 的历史 | coarse/medium/fine 的链长上限分别为 6/8/10 |
+
+TemporalTrace 按绝对事件 step 排序，每一行显示 step、原始动作名称、outcome 和 changes。对同一 key 连续观察到相同 new value 时，时间线隐藏重复显示，但底层 EventStream 不被修改。渲染器最多显示最近 12 行。
+
+ActionEffect 按“规范化动作组 + 实体”聚合事件，并在每组内保留 attempt 编号、step、结果和可观测 effect。连续的 exception 或 no_observed_change 可在显示阶段合并，从而把重复无效操作显化为一个模式。渲染器优先展示包含异常、无变化或重复尝试的组，并最多显示 12 组。
+
+EntityState 把 delta 按事件实体和 key 组织为 new value 序列。它不显示 old value，而是利用先后出现的 new value 自然形成状态链。例如：
+
+    Faucet
+      faucet: off (step 4) -> on (step 7)
+
+    Ladle
+      held_object: ladle (step 2) -> none (step 5)
+      ladle: be held (step 2) -> on table (step 5)
+
+    Search form
+      field_value: 60602 (step 3) -> 94043 (step 8)
+      choice_value: 25 miles (step 4) -> 50 miles (step 9)
+
+DependencyChain 以当前可用事件中的最后一项为 anchor。抽取器先加入立即前一事件，再优先回溯与 anchor 共享实体或 delta key 的历史，若仍未达到链长上限，则按时间近邻补齐。该视图暴露的是局部依赖证据，而不是经过验证的真实因果图，因此不应把链接解释为因果结论。
+
+三套基准严格共享 ALFWorld 版本的渲染不变量：
+
+1. TemporalTrace 和 DependencyChain 的 changes 只显示 `key->new value`，不带实体名前缀，也不显示 old value。
+
+2. EntityState 在每个实体下面显示 `key: new value (step a) -> new value (step b) -> ...`。
+
+3. Phi 中的 entity、delta key 和视觉框各司其职。实体名用于分组与 crop 对齐，delta 只表示状态变化，框缺失不能改变语义 delta。
+
+因此，基准适配发生在事件抽取层，而不是通过修改视图布局来实现。ALFWorld 的 held_object、ALFRED 的 faucet、Mind2Web 的 field_value 最终都进入同一渲染语法。
+
+### 2.5 确定性光学编译器
+
+当前共享编译过程为：
 
 $$
-\pi_{\text{view}}(a \mid z_t), \qquad a \in \mathcal{A}^{\text{view}},\ |\mathcal{A}^{\text{view}}|=144.
+V_t=
+\mathcal{R}_{\tau_t}
+\circ\mathcal{C}_{\mathrm{ext},\tau_t,\gamma_t}
+\left(\widehat{\mathcal{E}}_t\right).
 $$
 
-为保留可解释诊断,我们从联合 logits 对 $\tau,\sigma,\gamma$ 进行 log-sum-exp 边缘化,由此得到 view-type accuracy、scope accuracy 与 granularity accuracy。训练与推理则始终以 144 类联合动作作为主分布,避免三轴独立建模在联合概率上产生不一致。
+第一步按 scope 过滤并执行覆盖保护；第二步由对应视图的确定性抽取器生成 IntermediateStruct；第三步附着可用的事件图像和实体 crop，并根据任务目标或 active entity 设置局部高亮；最后由固定布局渲染器生成 PIL 图像。ALFWorld 和 Mind2Web 通常只有文本结构，ALFRED 可以额外显示动作后观测与实体 crop，但三者的文本字段、箭头和状态链格式相同。
 
-**Step A: reference next action**。每个训练决策步 $t$ 首先保存一个 reference next action
+代码库保留可选 EventRefiner 扩展点，它可以合并条目、增加高亮和生成短标签。但当前三套 planner 评测路径均以 `OpticCompiler()` 的无模型方式实例化，因此 refiner 是恒等映射。当前视图的确定性来自程序化抽取与固定渲染，而不是“生成模型温度为零”。
 
-$$
-a_t^{\text{ref}} = \pi_{\text{ref-task}}(o_t, g, \mathcal{E}_{\le t}).
-$$
+不同视图具有各自的条目上限和画布布局，所以 144 个动作索引不意味着在任意状态上都能产生 144 张互不相同的图。例如，某个结果过滤器得到空集时，多种粒度可能渲染为相同空视图；EntityState 在状态变化很少时也可能对粒度不敏感。训练中的动作多样性应同时考察动作索引和实际编译结果，不能只用 categorical entropy 代替视图多样性。
 
-由于许多任务的正确路径并不唯一,$a_t^{\text{ref}}$ 仅表示由强参考任务策略生成或人工修正的下一步参考动作,而非唯一真值动作。实现上将其规范化为 canonical JSON,例如
+### 2.6 视图规划器
 
-$$
-\{\texttt{"action\_type"}:\texttt{"click"},\ \texttt{"target"}:\texttt{"..."},\ \texttt{"value"}:\texttt{null}\}.
-$$
+规划器不读取完整图像历史。当前实现构造四组输入：
 
-**Step B: action-conditioned view teacher**。随后调用强视图教师,其输入包含当前 observation、目标、截至当前的事件流、reference next action、target VLM 规格以及完整视图动作空间描述。教师只允许输出 view action 分布,不能生成、改写或泄露环境动作;不能把 reference next action 写入视图内容;不能使用未来信息。教师目标是选择**最小充分视图**:在能够帮助冻结 target VLM 做出 reference next action 的前提下,优先选择最低成本视图。
+1. 当前文本观测经冻结的 all-MiniLM-L6-v2 编码为 384 维向量；
 
-教师输出 top-3 或 top-5 soft labels
+2. 任务目标经同一冻结编码器编码为 384 维向量；
 
-$$
-q_T(a \mid t), \qquad \sum_{a \in \mathcal{A}^{\text{view}}} q_T(a \mid t)=1,
-$$
+3. 最近 8 个事件的结果分布、实体、delta、重复/连续失败和动作频率等统计被压缩为 128 维窗口摘要；
 
-其中稀疏 top-k 输出会被展开为 144 维向量。教师 rationale 仅保存到日志中,不喂给 planner。每个样本保存 $(z_t, q_T)$、teacher top actions 以及 logging-only rationales。
+4. 最近最多 64 个事件生成 8 维全局统计，包括异常率、状态变化率、实体数、步数、最近实体哈希、连续异常、连续无变化和近期状态变化密度。
 
-**Step C / D1: soft distillation**。第一阶段训练 planner 拟合教师软分布,只更新 $\mathrm{Enc}$ 与 $\pi_{\text{view}}$,不更新 target VLM:
+代码同时支持 legacy 与 action_frequency window-summary channel。已有 ALFWorld checkpoint 和当前 ALFRED GRPO 默认配置使用 legacy；Mind2Web 的训练与评测默认使用 action_frequency。该差异属于 checkpoint 特征契约，评测时必须与训练配置一致。
+
+四组特征分别投影到统一维度，与可学习 CLS token 组成五 token 序列，经轻量 Transformer 编码为 \(z_t\)。随后，三层残差 MLP 和线性 action head 输出 144 维联合 logits：
 
 $$
-\mathcal{L}_{\text{distill}}
-= \mathrm{KL}\big(q_T(\cdot \mid t)\ \|\ \pi_\theta(\cdot \mid z_t)\big)
-+ \lambda_{\text{cost}}\sum_{a \in \mathcal{A}^{\text{view}}}
-\pi_\theta(a\mid z_t)\,\widehat{C}_t(a).
+\ell_t=f_{\theta}(z_t)\in\mathbb{R}^{144},\qquad
+\pi_\theta(a\mid z_t)=\mathrm{softmax}(\ell_t)_a.
 $$
 
-其中 $\widehat{C}_t(a)$ 是轻量结构成本,完全由事件流的结构统计与动作轴配置给出,不调用光学渲染器,也不估计视觉 token。具体地,对每个 scope 只统计一次其保留的事件数、状态变化数与失败数,再按视图类型和粒度施加轻量结构权重,得到
+\(\tau\)、scope 和 \(\gamma\) 的诊断分布由联合 logits 按对应索引执行 log-sum-exp 得到，而不是由三个独立 head 生成。代码中保留的 entity hint head 不参与当前目标，并在监督训练和 GRPO 中冻结。虽然编码器支持可选 CLIP 图像特征，当前三套基准的默认 planner 输入均以文本观测和事件统计为主。
+
+评测时使用：
 
 $$
-\widehat{C}_t(a)
-= \frac{
-f_{\text{struct}}\big(\tau,\gamma,
-|\mathcal{E}_{\sigma}|,\#\Delta s_{\sigma},\#\mathrm{fail}_{\sigma}\big)
-}{
-\max_{a'} f_{\text{struct}}\big(a',\mathcal{E}_{\le t}\big)
-}.
+a_t^{\mathrm{view}}=\arg\max_a\pi_\theta(a\mid z_t).
 $$
 
-因此 D1 的成本项是状态相关但低延迟的 144 维向量,而不是高保真视觉 token 估计。之所以仍对 144 个动作形成成本向量,是因为成本正则采用 categorical policy 下的可微期望 $\sum_a \pi_\theta(a\mid z_t)\widehat{C}_t(a)$;但这里的 144 项都来自轻量结构统计,不会触发视图编译。蒸馏完成后,我们得到一个可直接评测的 D1 planner checkpoint,并冻结其分布作为后续 on-policy 强化阶段的 reference policy:
+GRPO rollout 时从同一联合分布采样。任务 VLM 与 Phi 始终冻结，因此强化学习只改变“选择哪一种记忆视图”，不直接改变环境动作模型或事件抽取模型。
+
+### 2.7 监督初始化与基准特定强化学习
+
+#### 2.7.1 动作条件视图教师与监督初始化
+
+三套路径共享动作条件 view teacher 接口。对每个离线决策状态，teacher 接收当前观测摘要、任务目标、历史事件和参考下一动作；teacher 只能给 144 个视图动作分配概率，不能生成环境动作或修改视图内容。稀疏 top-k 标签被展开并归一化为 \(q_T(\cdot\mid t)\)。
+
+监督目标为：
 
 $$
-\pi_{\text{D1}} \leftarrow \mathrm{stopgrad}(\pi_{\text{distill}}).
-$$
-
-**Step D2: sparse grouped on-policy GRPO**。在最终实现中,我们没有继续使用 DPO pair construction,而是从 D1 checkpoint 初始化出发,直接在 ALFWorld train split 上进行稀疏奖励的 on-policy rollout。训练时冻结 target 7B task policy、view compiler 与 event extractor/phi,仅更新 view planner;默认配置训练整个 planner 主体,同时也支持仅训练 action head 或 encoder + head。对于每个采样到的 task group $g$,planner 以 temperature $=1.0$ 从 144 类 categorical policy 中采样视图动作,冻结的 task policy 则以 deterministic decoding 执行环境动作。每条 trajectory 在 episode 结束后只接收终止奖励
-
-$$
-r_i \in \{0, R_s\}, \qquad R_s = 1 \text{ by default},
-$$
-
-其中成功取 $R_s$,失败取 0。对同一 task/sample 的多条 trajectories 做 group-wise reward normalization,得到
-
-$$
-A_i = \frac{r_i - \bar r_g}{s_g + \varepsilon},
-\qquad
-\bar r_g = \frac{1}{|g|}\sum_{j \in g} r_j,
-\qquad
-s_g = \mathrm{Std}\{r_j : j \in g\}.
-$$
-
-若某个 group 内 reward 全相同,则置 $A_i = 0$,此时该组仅通过 KL 与 entropy 项提供稳定化梯度。每条 trajectory 内所有 planner 决策步共享同一个 terminal advantage。记 rollout 时的行为策略为 $\pi_{\text{old}}$,当前待更新策略为 $\pi_\theta$,则每个采样动作的概率比为
-
-$$
-\rho_{i,t}
+\mathcal{L}_{\mathrm{SFT}}
 =
-\exp\Big(
-\log \pi_\theta(a_{i,t}\mid z_{i,t})
--
-\log \pi_{\text{old}}(a_{i,t}\mid z_{i,t})
-\Big).
+\mathrm{KL}\!\left(q_T(\cdot\mid t)\,\|\,\pi_\theta(\cdot\mid z_t)\right)
++\lambda_C
+\sum_a\pi_\theta(a\mid z_t)\widehat C_t(a),
 $$
 
-我们采用 PPO-style clipped surrogate 更新 sampled view action 的 log-probability,并加入相对于 D1 reference policy 的 full categorical KL 与 entropy bonus:
+其中 \(\widehat C_t(a)\) 是可选的轻量结构成本。ALFWorld 和 ALFRED 使用各自参考轨迹构造初始化 checkpoint；Mind2Web 使用人类专家轨迹，teacher 明确看到当前 `reference_next_action`，默认返回 top-5 软标签，再用 D1 训练脚本完成三轮监督训练。Mind2Web 默认流水线关闭 DPO，并使用 action_frequency window-summary channel。
+
+#### 2.7.2 Grouped GRPO
+
+ALFWorld 和 ALFRED 在监督初始化后使用 grouped GRPO。对同一任务采样 \(G\) 条轨迹，得到轨迹回报 \(R_i\)，并在组内标准化：
 
 $$
-\mathcal{L}_{\text{GRPO}}
+A_i=
+\begin{cases}
+\dfrac{R_i-\mu_g}{\sigma_g+\varepsilon},&\sigma_g>\varepsilon;\\
+0,&\text{otherwise}.
+\end{cases}
+$$
+
+同一轨迹内所有视图决策共享该轨迹的 \(A_i\)。若整个 iteration 都没有非零 advantage，代码跳过优化器更新。记 rollout 时保存的策略为 \(\pi_{\mathrm{old}}\)，则概率比为：
+
+$$
+\rho_{i,t}=
+\exp\!\left[
+\log\pi_\theta(a_{i,t}\mid z_{i,t})
+-\log\pi_{\mathrm{old}}(a_{i,t}\mid z_{i,t})
+\right].
+$$
+
+当前损失为：
+
+$$
+\mathcal{L}_{\mathrm{GRPO}}
 =
-- \sum_{i,t}
-\min\Big(
-\rho_{i,t} A_i,\,
-\mathrm{clip}(\rho_{i,t}, 1-\epsilon, 1+\epsilon) A_i
-\Big)
-+ \beta_{\text{KL}}
-\sum_{i,t}
-\mathrm{KL}\big(
-\pi_{\text{D1}}(\cdot\mid z_{i,t})
-\;\|\;
-\pi_\theta(\cdot\mid z_{i,t})
-\big)
-- \beta_H
-\sum_{i,t}
-\mathcal{H}\big(\pi_\theta(\cdot\mid z_{i,t})\big).
+-\mathbb{E}_{i}\mathbb{E}_{t\in i}
+\left[
+\min\!\left(
+\rho_{i,t}A_i,
+\mathrm{clip}(\rho_{i,t},1-\epsilon,1+\epsilon)A_i
+\right)
+\right]
++\beta_{\mathrm{KL}}
+\mathbb{E}_{i,t}
+\left[
+\mathrm{KL}\!\left(
+\pi_{\mathrm{ref}}(\cdot\mid z_{i,t})
+\|\pi_\theta(\cdot\mid z_{i,t})
+\right)
+\right]
+-\beta_H\mathbb{E}_{i,t}[\mathcal H(\pi_\theta)].
 $$
 
-这一目标保留了 D1 蒸馏得到的关系归纳偏置,同时允许 planner 通过完整任务成败的稀疏反馈,学习哪些视图更能帮助冻结的 task VLM 完成整段任务。验证阶段 planner 改用 argmax,task policy 保持 deterministic decoding。实现中我们记录 train/val success、KL to D1、entropy、view action distribution、argmax changed rate、valid action rate、parse failed rate、snapped action rate 等指标;当前 ALFWorld 主配置默认采用 `group_size=16`、`samples_per_iteration=8`、`max_steps=50`、`lr=3e-6`、`clip_eps=0.2`、`kl_coef=0.2`、`entropy_coef=0.003`、`update_epochs=1`、`val_every=5` 与 `val_games=140`。
+实现先在每条轨迹内部平均，再在轨迹之间平均，避免长轨迹因决策步更多而获得更大权重。默认 train mode 为 planner：更新 ViewPlanner 的共享 MLP 和 144 类 action head，冻结 ViewEncoder 与 entity hint head；任务 VLM、Phi、编译器和 reference policy 也保持冻结。
 
-该训练范式与既有可训练 memory 方法的差异在于,监督与奖励信号始终作用于**关系结构的选择**(即视图动作),而非作用于检索项集合或 memory 操作序列。target VLM 始终被冻结;on-policy rollout 只更新轻量 planner,不回传到 task VLM,也不改写 view compiler 或事件抽取器。
+两个在线基准的当前实验配置并不相同：
 
-### 2.7 表示错配误差的形式化
+| 配置 | ALFWorld | ALFRED |
+| --- | --- | --- |
+| 每轮任务组 | 8 | 8 |
+| 每组轨迹数 | 16 | 16 |
+| 每轮总轨迹 | 128 | 128 |
+| 最大步数 | 50 | 30 |
+| 轨迹回报 | terminal success | success + 0.2 × progress |
+| clip \(\epsilon\) | 0.2 | 0.2 |
+| reference KL 系数 | 0.2 | 0.2 |
+| entropy 系数 | 0.003 | 0 |
+| 学习率 | \(3\times10^{-6}\) | \(3\times10^{-6}\) |
+| update epoch | 1 | 1 |
 
-为使引言中提出的三类表示错配误差落至可测量的定义,我们给出如下形式化。记 $a_t^{\star} = (\tau_t^{\star}, \sigma_t^{\star}, \gamma_t^{\star})$ 为时刻 $t$ 的 teacher top-1 view action,即 $a_t^{\star} = \arg\max_a q_T(a\mid t)$。它不是绝对真值视图,而是相对于给定 reference next action 与 action-conditioned view teacher 的任务条件代理目标。记 $\hat{a}_t = (\hat\tau_t, \hat\sigma_t, \hat\gamma_t)$ 为 $\pi_{\text{view}}$ 的实际预测;在 GRPO 阶段,我们还额外记录其相对于 D1 reference policy 的 KL 与 argmax changed rate,以刻画 on-policy 更新导致的分布漂移。
-
-真实的错配往往同时涉及多个轴。为得到一个可操作的诊断量,我们采用**层级归因协议**,按 $(\tau, \sigma, \gamma)$ 的轴向顺序将每个失败决策点唯一归入其中一类。这是一种便于统计与消融的诊断约定,而非对真实失败"只由单轴导致"的断言。在该约定之下:**视图类型错配**归入 $\hat\tau_t \neq \tau_t^{\star}$ 且由此导致 $\pi_{\text{task}}$ 输出错误动作的事件,刻画关系结构层面的误选,典型情形如 $\tau_t^{\star} = \textsf{DependencyChain}$ 而 $\hat\tau_t = \textsf{TemporalTrace}$;**范围错误**归入 $\hat\tau_t = \tau_t^{\star}$ 但 $\hat\sigma_t \neq \sigma_t^{\star}$ 所致的失败,对应"类型选对而历史窗口或过滤器设置不当"的情况;**粒度错误**归入 $\hat\tau_t = \tau_t^{\star}$ 且 $\hat\sigma_t = \sigma_t^{\star}$、但 $\hat\gamma_t \neq \gamma_t^{\star}$ 所致的失败,对应"类型与范围皆对而压缩级别不匹配"的情况。
-
-在此归因之上,我们将基准上的表示错配率定义为
-
-$$
-\mathrm{RMR} = \frac{1}{|\mathcal{F}|} \sum_{t \in \mathcal{F}} \mathbb{1}[\hat{a}_t \neq a_t^\star],
-$$
-
-其中 $\mathcal{F}$ 是 $\pi_{\text{task}}$ 输出错误动作的决策点集合。RMR 与聚合成功率**互补**:成功率衡量最终任务表现,RMR 则在失败决策点内部诊断表示选择是否与 teacher-implied target view 一致;两者配合使用,可将"方法整体变好"与"表示选择变好"两类进步加以区分。除 RMR 之外,我们还单独报告三轴各自相对于 teacher top-1 的一致率(view-type accuracy、scope accuracy、granularity accuracy),并在 GRPO 阶段报告相对于 $\pi_{\text{D1}}$ 的 KL 与 argmax changed rate,以支撑更细粒度的消融。
-
-需要指出的是,$a_t^\star$ 的构造同时依赖于 reference next action 的质量、teacher 的覆盖能力与标注稳定性,因此 RMR 应被理解为**相对于给定参考策略与 teacher 标注器的一致性度量**,而非绝对真值。实验中,我们将对 reference policy、teacher 配置与 KL regularization 强度同时作系统的敏感性分析。
-
-### 2.8 推理流程与复杂度
-
-训练机制已定义完毕,我们转回推理阶段,给出其执行顺序与资源画像。推理时不调用 view teacher,不枚举候选视图,也不调用 target-VLM verification。系统只执行四步:
+ALFWorld 只有终局二值成功奖励：
 
 $$
-z_t=\mathrm{Enc}(o_t,g,\mathcal{E}_{\le t}),\qquad
-a_t^{\text{view}}=\arg\max_a \pi_\theta(a\mid z_t),
+R_i^{\mathrm{AW}}=\mathbb{1}[\text{task success}].
 $$
 
-$$
-V_t=\mathcal{C}_{\text{opt}}(\mathcal{E}_{\le t},a_t^{\text{view}}),\qquad
-a_t^{\text{env}}=\pi_{\text{task}}(o_t,g,V_t).
-$$
-
-系统额外维护事件流末端的一个滑动窗口缓存,用以在相邻两步之间重用 $\textsf{tags}$ 与 $\Delta s$ 的抽取结果。
-
-**复杂度分析**。以 $N_t = |\mathcal{E}_{\le t}|$ 记事件流长度,$B$ 记编码器滑动窗口长度。编码器开销为 $O(B)$,与 $N_t$ 解耦;结构化抽取器对 $\mathcal{E}_\sigma$ 的处理为 $O(|\mathcal{E}_\sigma|)$;神经精修模块 $\mathcal{C}_{\text{ref}}$ 与光学渲染模块 $\mathcal{R}$ 的开销仅与最终视图的视觉 token 预算 $|V_t|$ 成正比,与 $N_t$ 无关。综合得
+ALFRED 使用环境目标条件完成比例提供稠密一些的组内信号：
 
 $$
-O(B + |\mathcal{E}_\sigma| + |V_t|).
+R_i^{\mathrm{AR}}=mathrm{success}_i+0.2\,\mathrm{progress}_i.
 $$
 
-在默认的 bounded scope 配置下($w \in \{k_1, k_2\}$,并附加实体或结果过滤),$|\mathcal{E}_\sigma|$ 由时间窗口与 token 预算共同截断,不随 $N_t$ 无界增长,因此单步延迟在历史长度增长时保持稳定。这一经验稳定性将在实验中直接测量,并与可索引的固定 memory 基线在相同实现条件下作延迟曲线对比,而非先验声称复杂度上的严格优势。
+Mind2Web 当前没有接入在线 grouped GRPO。其默认训练终点是离线专家轨迹上的 D1 监督 checkpoint；将逐步动作正确率直接当作闭环 RL reward 会改变当前评测假设，因此不在本文已实现主路径中。
 
-**跨介质的预算对齐**。为使 MemCompiler 与各类固定视图基线的对比结果可信,比较时所有方法被强制使用同一总视觉 token 预算 $B_{\text{tot}}$ 与同一 $\pi_{\text{task}}$,无论其表示介质为文本摘要、层级结构还是单一光学 history。文本类基线将 $B_{\text{tot}}$ 折算为等效文字 token 以呈现其固定摘要或结构;光学类基线将 $B_{\text{tot}}$ 整体用于某一固定 $\tau$ 下的图像;MemCompiler 则在 $\pi_{\text{view}}$ 的控制下,每步从 $B_{\text{tot}}$ 中分配视图编译预算。由于 2.5 节所述的视觉 token 校准已将各类型视图在相同 $\sigma$ 与 $\gamma$ 下的占用差异压在 $\pm 15\%$ 以内,上述分配不会因 $\tau$ 变化而引入系统性偏差;文本—光学跨介质的预算换算方式亦将在附录中给出明确协议,以保证最终成功率的差异可被归因到表示选择本身,而非预算分配或介质换算的不均。
+### 2.8 表示错配诊断
+
+代码库实现可选离线诊断协议。给定预测视图 \(\hat a_t=(\hat\tau_t,\hat\sigma_t,\hat\gamma_t)\)、teacher/oracle 视图 \(a_t^\star=(\tau_t^\star,\sigma_t^\star,\gamma_t^\star)\)，以及逐步任务动作是否错误的标记，可在失败决策点上按 \(\tau\rightarrow\sigma\rightarrow\gamma\) 做层级归因：
+
+1. \(\hat\tau_t\neq\tau_t^\star\)：view-type mismatch；
+
+2. view type 相同但 \(\hat\sigma_t\neq\sigma_t^\star\)：scope error；
+
+3. view type 与 scope 相同但 \(\hat\gamma_t\neq\gamma_t^\star\)：granularity error。
+
+表示错配率定义为：
+
+$$
+\mathrm{RMR}=
+\frac{
+\sum_{t\in\mathcal F}\mathbb{1}[\hat a_t\neq a_t^\star]
+}{|\mathcal F|},
+$$
+
+其中 \(\mathcal F\) 是任务策略输出错误环境动作的决策点集合。RMR 衡量相对于给定 teacher/oracle 的一致性，不是真实因果归因，也不属于当前 GRPO reward。若实验没有逐步 oracle view 和 task-error 标注，则不应报告该指标。
+
+### 2.9 推理开销
+
+每个已发生事件最多触发一次 Phi 语义调用。只有 ALFRED 在存在合法可见候选时再触发一次定位调用；ALFWorld 和 Mind2Web 的当前 Phi 路径不执行 bbox 阶段。每个任务决策点触发一次轻量视图规划、一次确定性编译和一次冻结任务 VLM 调用。
+
+规划器只汇总最近 8 个事件和最近最多 64 个事件的全局统计，其事件特征开销有界。编译器首先处理 scope 内事件，但任务相关事件补回机制会扫描完整 EventStream，因此最坏情况下编译复杂度仍为：
+
+$$
+O(|\mathcal E_{<t}|).
+$$
+
+最终图像大小受到各渲染器条目上限约束，但这不等价于严格视觉 token 对齐。代码提供基于图像宽高和 patch size 的 token 估计函数，当前实现没有证明四类视图始终处于固定预算区间；论文若比较文本记忆与光学记忆，应报告实际送入目标 VLM 的文本与视觉 token。
+
+## 3 三个基准的实现与评测协议
+
+### 3.1 共享组件与差异总览
+
+| 项目 | ALFWorld | ALFRED / EB-ALFRED | Mind2Web |
+| --- | --- | --- | --- |
+| 交互方式 | 在线文本环境 | 在线视觉模拟器 | 离线网页轨迹回放 |
+| 当前观测 | 文本 + admissible commands | RGB + 文本反馈 | 紧凑网页快照 +候选元素 |
+| 写入事件流的动作 | 模型实际执行动作 | 模型实际执行动作 | 人类专家动作 |
+| Phi | 单阶段文本 JSON 抽取 | 两阶段语义抽取 + 可见实体定位 | cleaned HTML 前后差分，固定六类 key |
+| bbox/crop | 无 | 有效候选时可有 | 无 |
+| 任务模型动作 | admissible text command | ALFRED 动作名称/参数 | `{op, ref, value}` |
+| 视图动作 | 共享 144 类 | 共享 144 类 | 共享 144 类 |
+| 编译器 | 确定性 shared compiler | 同左，可附图/crop | 同左 |
+| 当前训练 | SFT + grouped GRPO | SFT + grouped GRPO | 动作条件教师 SFT |
+| 核心评测 | 环境 task success | task success/progress | step action accuracy + 全轨全对率 |
+
+三套路径均使用 all-MiniLM-L6-v2 文本编码器和 144 类联合 view policy。任务模型与 Phi 的具体模型路径通过启动脚本或 CLI 参数配置；它们不属于 planner checkpoint 本身。
+
+### 3.2 ALFWorld
+
+ALFWorld 评测在真实环境 rollout 中运行。每一步先根据当前文本观测、任务目标和 EventStream 选择视图，将编译结果编码为图像，再把当前观测、最近历史、admissible commands 与该图像交给冻结任务 VLM。模型输出被解析并 snap 到 admissible action 后执行，环境结果随后进入事件流。
+
+发布的 GRPO launcher 默认使用 Qwen2.5-VL-7B-Instruct 作为任务 VLM、Qwen3-VL-2B-Instruct 作为文本 Phi，并把两者作为独立 vLLM 服务。planner 使用 legacy window-summary channel 以兼容已有 ALFWorld checkpoint。训练默认 100 个 iteration，每轮 \(8\times16=128\) 条轨迹；每 5 轮在 140 个 eval-in-distribution 游戏上验证。
+
+代码支持 train、eval_in_distribution 和 eval_out_of_distribution 三个 split，也支持运行完整 split。主要指标包括环境 success rate、done rate、valid action rate、snapped action rate、parse-failed rate、分任务成功率、视图动作分布和任务 VLM prompt token 统计。由于奖励只有终局成功，group 内全成功或全失败时 advantage 为零，这是 ALFWorld grouped GRPO 的主要稀疏奖励边界。
+
+### 3.3 Official ALFRED 与 EB-ALFRED
+
+ALFRED 任务策略同时接收当前 RGB、当前文本观测、短期文本历史和一张编译视图。当前配置使用 Qwen2.5-VL-7B-Instruct 作为冻结任务 VLM、Qwen3.5-2B 作为两阶段 Phi，并对每个 Unity worker 使用独立 X screen。帧同步、失败反馈覆盖和 bbox 校验只属于这一适配器，不作用于 ALFWorld 或 Mind2Web。
+
+GRPO 使用 official ALFRED train split 的 21,023 条语言标注。每轮采样 8 个任务组，每组 16 条轨迹；最大环境步数为 30，回报为 success + 0.2 × progress。每 10 个训练 iteration 在完整 EB-ALFRED 验证集上执行一次贪心评测。
+
+当前评测使用 EmbodiedBench 的 EB-ALFRED 封装，而不是 official ALFRED leaderboard。base、common_sense 和 complex_instruction 三个子集各 50 个任务，共 150 个任务。主要指标包括 task success、task progress、reward、invalid-action ratio、parse error、worker error 和视图动作分布。
+
+### 3.4 Mind2Web
+
+Mind2Web 路径首先从 train、test_task、test_website 和 test_domain JSON 构建 index parquet。每个决策点由 CompactSnapshot 提供带稳定 `ref=eN` 标识的交互元素。任务模型只允许输出 CLICK、TYPE 或 SELECT：
+
+    {"op": "CLICK|TYPE|SELECT", "ref": "eN", "value": null}
+
+动作正确需要同时满足 op 匹配、ref 指向 gold positive candidate，以及 TYPE/SELECT 时 value 精确匹配。若 gold step 缺少 positive backend node id，代码使用 action representation 中的 role 和 target text 做受限模糊匹配。`ref` 不在当前快照元素集合中会记为 invalid_ref。
+
+评测是 teacher-forced offline replay。无论当前预测正确与否，环境都会推进到数据集的下一步；写入 EventStream 的也是专家动作而不是模型预测。单步 reward 只是当前动作是否匹配 gold，episode success 只有在整条轨迹每一步都正确时才为 1：
+
+$$
+\mathrm{Success}_{\mathrm{episode}}
+=\mathbb{1}\!\left[\sum_{t=1}^{T}\mathbb{1}[\hat a_t=a_t^\star]=T\right].
+$$
+
+因此应同时报告 action accuracy、episode-averaged action accuracy、exact episode success、parse-failed rate 和 invalid-ref rate，并分别给出 test_task、test_website 和 test_domain 结果。exact episode success 不能解释为真实浏览器中的闭环任务成功率。
+
+Mind2Web 的当前训练流程为：将人类轨迹转换为 MemPrism reference JSONL，使用页面摘要和参考下一动作生成 top-k 视图教师标签，预处理为 canonical planner tensors，再用 `train_memcompiler_view_planner.py` 执行 D1 SFT。默认配置为 4 个训练进程、3 个 epoch、batch size 256、学习率 \(10^{-4}\)、2% validation split，并关闭 DPO。评测默认使用 action_frequency window-summary channel，最近专家轨迹只放入文本 prompt，编译视图单独作为图像输入。
+
+### 3.5 代码入口
+
+| 目的 | ALFWorld | ALFRED | Mind2Web |
+| --- | --- | --- | --- |
+| 监督数据/训练 | `run_alfworld_reference_distill_pipeline.py` + `train_memcompiler_view_planner.py` | `generate_eb_alfred_distill_records.py` + `train_memcompiler_view_planner.py` | `run_mind2web_planner_sft.sh` |
+| GRPO | `train_grpo_planner_alfworld.py` | `train_grpo_planner_eb_alfred.py` | 当前未接入 |
+| planner 评测 | `evaluate_memcompiler_planner_alfworld.py` | `scripts/alfred/evaluate.sh` / EB-ALFRED runner | `evaluate_memcompiler_planner_mind2web.py` |
+| 文本/视图对照 | `evaluate_optical_view_vs_text_alfworld.py` | EB-ALFRED render/eval path | `evaluate_optical_view_vs_text_mind2web.py` |
+
+上述入口共享 `agent_system/event_stream`、`agent_system/view_compiler` 和 `agent_system/view_planner`。复现实验时，planner checkpoint 的 window-summary channel、动作空间版本和文本特征维度必须与对应脚本一致；不能直接交换 legacy 与 action_frequency checkpoint。
+
+## 4 方法边界与论文表述
+
+当前实现支持“任务条件关系视图可以作为长时程智能体的可学习工作记忆接口”这一可检验假设，但不能仅凭代码推出更宽泛的结论。
+
+1. DependencyChain 是基于邻近、同实体和共享 delta key 的回溯，不是真实因果发现；论文中宜称 dependency-oriented view，而不是 ground-truth causal graph。
+
+2. Phi 的语义错误仍可能进入后续视图。ALFRED 的两阶段设计只隔离语义抽取与视觉定位，不能保证 delta 完全正确；ALFWorld 和 Mind2Web 也依赖各自文本/HTML 抽取质量。
+
+3. 三套基准共享的是事件接口、视图动作和渲染器，不是完全相同的传感器或训练协议。ALFRED 的失败信号和 RGB 同步规则不能施加到 ALFWorld 或 Mind2Web；Mind2Web 的固定六类 delta 也不能替代具身实体状态。
+
+4. Mind2Web 当前结果来自专家历史条件下的离线回放。它衡量单步动作预测和整轨全对率，不证明模型能在预测错误后从真实网页状态中恢复。
+
+5. 144 类动作空间包含状态相关的等价动作，动作索引熵不等于实际视图多样性。应同时统计编译图像去重率、视图类型边缘分布和任务回报。
+
+6. 当前证据范围是 ALFWorld、ALFRED/EB-ALFRED 与 Mind2Web。WebArena、SWE-bench Verified、OSWorld 等环境仍需要独立事件适配和实验，不能从当前实现直接外推。
+
+7. 当前文档没有宣称固定视觉 token 优势。若论文比较文本记忆与光学记忆，应同时控制任务模型、当前观测、短期文本历史、事件范围以及实际文本/视觉 token 预算。

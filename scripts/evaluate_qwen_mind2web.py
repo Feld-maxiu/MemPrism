@@ -25,7 +25,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--mind2web-data", type=Path, required=True)
     parser.add_argument("--index-parquet", type=Path, required=True)
     parser.add_argument("--api-base", default="http://localhost:8000/v1")
-    parser.add_argument("--model-name", default="/home/Administrator/models/Qwen2.5-VL-7B-Instruct")
+    parser.add_argument("--model-name", default="Qwen/Qwen2.5-VL-7B-Instruct")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--history-length", type=int, default=4)
     parser.add_argument("--limit", type=int, default=0)

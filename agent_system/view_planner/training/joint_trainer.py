@@ -14,7 +14,7 @@
 
 """Step D2/DPO training for pi_view.
 
-The new MemCompiler training flow keeps the target VLM frozen and optimizes
+The MemPrism Adapter keeps the target VLM frozen and optimizes
 only Enc + pi_view.  Preference optimization uses a frozen copy of the
 distilled planner as the DPO reference policy and operates over the same
 144-way categorical action space as inference.
@@ -43,21 +43,46 @@ from agent_system.view_compiler.view_types import (
 )
 
 
+def factors_to_action_index(
+    tau: torch.Tensor,
+    window: torch.Tensor,
+    outcome: torch.Tensor,
+    gamma: torch.Tensor,
+) -> torch.Tensor:
+    """Pack the paper's (tau, window, outcome, gamma) factors."""
+    return (
+        tau.to(dtype=torch.long) * 36
+        + window.to(dtype=torch.long) * 12
+        + outcome.to(dtype=torch.long) * 3
+        + gamma.to(dtype=torch.long)
+    )
+
+
+def action_index_to_factors(
+    indices: torch.Tensor,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Unpack joint indices into tau, window, outcome, and gamma labels."""
+    indices = indices.to(dtype=torch.long)
+    tau = indices // 36
+    window = (indices % 36) // 12
+    outcome = (indices % 12) // 3
+    gamma = indices % 3
+    return tau, window, outcome, gamma
+
+
 def axis_to_action_index(
     tau: torch.Tensor,
     sigma: torch.Tensor,
     gamma: torch.Tensor,
 ) -> torch.Tensor:
-    """Pack axis labels into a joint action index."""
+    """Pack legacy (tau, combined-scope sigma, gamma) labels."""
     return tau.to(dtype=torch.long) * 36 + sigma.to(dtype=torch.long) * 3 + gamma.to(dtype=torch.long)
 
 
 def action_index_to_axes(indices: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Unpack joint action indices into tau, sigma, gamma labels."""
-    indices = indices.to(dtype=torch.long)
-    tau = indices // 36
-    sigma = (indices % 36) // 3
-    gamma = indices % 3
+    """Unpack legacy tau, combined-scope sigma, and gamma labels."""
+    tau, window, outcome, gamma = action_index_to_factors(indices)
+    sigma = window * 4 + outcome
     return tau, sigma, gamma
 
 

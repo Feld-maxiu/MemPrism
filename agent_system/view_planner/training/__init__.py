@@ -28,10 +28,20 @@ from .candidate_verification import (
     construct_dpo_pairs,
     score_candidates,
 )
-from .joint_trainer import DPOPairDataset, DPOTrainer, JointTrainer, PreferenceDataset
+from .joint_trainer import (
+    DPOPairDataset,
+    DPOTrainer,
+    JointTrainer,
+    PreferenceDataset,
+    action_index_to_axes,
+    action_index_to_factors,
+    axis_to_action_index,
+    factors_to_action_index,
+)
 from .pipeline import (
     CandidateVerificationRecord,
     MemCompilerTrainingFlow,
+    MemPrismTrainingFlow,
     TeacherTrainingRecord,
 )
 from .offline_labeler import (
@@ -77,7 +87,12 @@ __all__ = [
     "PreferenceDataset",
     "DPOPairDataset",
     "DPOTrainer",
+    "action_index_to_axes",
+    "action_index_to_factors",
+    "axis_to_action_index",
+    "factors_to_action_index",
     "MemCompilerTrainingFlow",
+    "MemPrismTrainingFlow",
     "TeacherTrainingRecord",
     "CandidateVerificationRecord",
     "TeacherActionScore",

@@ -47,8 +47,11 @@ from agent_system.event_stream.events import OutcomeType
 
 DEFAULT_MINILM_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 DEFAULT_MINILM_CACHE_FOLDER = os.environ.get(
-    "MEMCOMPILER_MODEL_CACHE",
-    os.environ.get("HF_HOME", "~/.cache/huggingface/hub"),
+    "MEMPRISM_MODEL_CACHE",
+    os.environ.get(
+        "MEMCOMPILER_MODEL_CACHE",
+        os.environ.get("HF_HOME", "~/.cache/huggingface/hub"),
+    ),
 )
 WINDOW_SUMMARY_CHANNELS = ("legacy", "action_frequency")
 GLOBAL_STATS_KEYS = [
@@ -203,7 +206,10 @@ class MiniLMTextEncoder:
                         break
 
         load_path = local_path or self.model_name
-        backend = _os.environ.get("MEMCOMPILER_TEXT_ENCODER_BACKEND", "transformers")
+        backend = _os.environ.get(
+            "MEMPRISM_TEXT_ENCODER_BACKEND",
+            _os.environ.get("MEMCOMPILER_TEXT_ENCODER_BACKEND", "transformers"),
+        )
         if backend == "sentence_transformers" and SentenceTransformer is not None:
             self._backend = "sentence_transformers"
             self.model = SentenceTransformer(load_path, device=device, cache_folder=cache_folder)

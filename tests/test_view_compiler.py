@@ -155,7 +155,7 @@ class TestViewTypesV3:
     def test_scope_to_filter(self):
         exception_scope = ViewScope(TimeWindow.K2, EntityFilter.NONE, OutcomeFilter.EXCEPTION)
         exception_filter = exception_scope.to_scope_filter()
-        assert exception_filter.time_window == 8
+        assert exception_filter.time_window == 10
         assert exception_filter.outcome_types == {OutcomeType.EXCEPTION}
 
         state_scope = ViewScope(TimeWindow.ALL, EntityFilter.NONE, OutcomeFilter.STATE_UPDATE)

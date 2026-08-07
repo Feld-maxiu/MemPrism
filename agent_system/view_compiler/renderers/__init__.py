@@ -21,10 +21,10 @@ from .layout_primitives import (
     draw_arrow_chain,
     draw_diff_rows,
 )
-from .timeline_renderer import TemporalTraceRenderer
-from .state_table_renderer import EntityStateRenderer
-from .action_outcome_renderer import ActionEffectRenderer
-from .causal_chain_renderer import DependencyChainRenderer
+from .temporal_trace import TemporalTraceRenderer
+from .entity_state import EntityStateRenderer
+from .action_effect import ActionEffectRenderer
+from .dependency_chain import DependencyChainRenderer
 
 __all__ = [
     # Base

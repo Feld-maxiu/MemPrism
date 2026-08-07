@@ -22,7 +22,7 @@ from embodiedbench.envs.eb_alfred.EBAlfEnv import EBAlfEnv
 from embodiedbench.envs.eb_alfred import utils as alfred_utils
 
 from agent_system.environments.env_package.eb_alfred.planner import (
-    MemCompilerVLMPlanner,
+    MemPrismVLMPlanner,
     _global_stats_tensor,
 )
 from agent_system.view_compiler.view_types import ViewAction, get_action_by_index
@@ -245,8 +245,8 @@ class OfficialAlfredTrainEnv(EBAlfEnv):
         self._filter_action_space_by_scene()
 
 
-class SamplingMemCompilerVLMPlanner(MemCompilerVLMPlanner):
-    """Training planner that samples view actions and records policy inputs."""
+class SamplingMemPrismVLMPlanner(MemPrismVLMPlanner):
+    """Training Router that samples view actions and records policy inputs."""
 
     def __init__(
         self,
@@ -331,10 +331,13 @@ def validate_official_alfred_layout(
     return dataset.validate(max_records=max_records)
 
 
+SamplingMemCompilerVLMPlanner = SamplingMemPrismVLMPlanner
+
 __all__: Sequence[str] = (
     "OfficialAlfredTask",
     "OfficialAlfredTaskDataset",
     "OfficialAlfredTrainEnv",
+    "SamplingMemPrismVLMPlanner",
     "SamplingMemCompilerVLMPlanner",
     "validate_official_alfred_layout",
 )

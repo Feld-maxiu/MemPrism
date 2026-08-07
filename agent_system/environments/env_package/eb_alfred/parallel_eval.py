@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parallel EB-ALFRED evaluation launcher (MemCompiler fork).
+"""Parallel EB-ALFRED evaluation launcher for MemPrism.
 
 Usage:
     python -m eb_alfred.parallel_eval \
@@ -265,8 +265,12 @@ def launch_workers(
                 '--phi_model_name', str(config.get('phi_model_name', '')),
                 '--phi_api_base', str(config.get('phi_api_base', '')),
             ])
-            if config.get('memcompiler_view_dir'):
-                cmd.extend(['--memcompiler_view_dir', str(config['memcompiler_view_dir'])])
+            view_dir = (
+                config.get('memprism_view_dir')
+                or config.get('memcompiler_view_dir')
+            )
+            if view_dir:
+                cmd.extend(['--memprism_view_dir', str(view_dir)])
         display_suffix = f" on X display :{worker_display}" if worker_display else ''
         retry_suffix = f" (retry {attempt}/{worker_retries})" if attempt else ''
         print(
@@ -355,7 +359,7 @@ def launch_workers(
 
 def main():
     parser = argparse.ArgumentParser(
-        description='Parallel EB-ALFRED evaluation (MemCompiler fork)')
+        description='Parallel EB-ALFRED evaluation with MemPrism')
 
     # worker mode (internal)
     parser.add_argument('--worker_id', type=int, default=None)
@@ -368,7 +372,7 @@ def main():
     parser.add_argument('--n_shots', type=int, default=10)
     parser.add_argument('--down_sample_ratio', type=float, default=1.0)
     parser.add_argument('--language_only', type=int, default=0)
-    parser.add_argument('--exp_name', type=str, default='memcompiler-eb-alfred')
+    parser.add_argument('--exp_name', type=str, default='memprism-eb-alfred')
     parser.add_argument('--chat_history', type=int, default=0)
     parser.add_argument('--detection_box', type=int, default=0)
     parser.add_argument('--multistep', type=int, default=0)
@@ -376,14 +380,25 @@ def main():
     parser.add_argument('--env_feedback', type=int, default=1)
     parser.add_argument('--tp', type=int, default=1)
     parser.add_argument('--eval_sets', type=str, default='base')
-    parser.add_argument('--planner_checkpoint', type=str, default='')
-    parser.add_argument('--planner_device', type=str, default='cpu')
     parser.add_argument(
-        '--planner_text_model_name', type=str,
+        '--router_checkpoint', '--planner_checkpoint',
+        dest='planner_checkpoint', type=str, default='')
+    parser.add_argument(
+        '--router_device', '--planner_device',
+        dest='planner_device', type=str, default='cpu')
+    parser.add_argument(
+        '--router_text_model_name', '--planner_text_model_name',
+        dest='planner_text_model_name', type=str,
         default='sentence-transformers/all-MiniLM-L6-v2')
-    parser.add_argument('--planner_history_steps', type=int, default=2)
-    parser.add_argument('--planner_window_summary_channel', type=str, default='legacy')
-    parser.add_argument('--memcompiler_view_dir', type=str, default='')
+    parser.add_argument(
+        '--router_history_steps', '--planner_history_steps',
+        dest='planner_history_steps', type=int, default=2)
+    parser.add_argument(
+        '--router_window_summary_channel', '--planner_window_summary_channel',
+        dest='planner_window_summary_channel', type=str, default='legacy')
+    parser.add_argument(
+        '--memprism_view_dir', '--memcompiler_view_dir',
+        dest='memprism_view_dir', type=str, default='')
     parser.add_argument('--save_view_every', type=int, default=1)
     parser.add_argument('--use_phi_model', type=int, default=1)
     parser.add_argument('--phi_model_name', type=str, default='')
@@ -423,7 +438,8 @@ def main():
             'planner_text_model_name': args.planner_text_model_name,
             'planner_history_steps': args.planner_history_steps,
             'planner_window_summary_channel': args.planner_window_summary_channel,
-            'memcompiler_view_dir': args.memcompiler_view_dir,
+            'memprism_view_dir': args.memprism_view_dir,
+            'memcompiler_view_dir': args.memprism_view_dir,
             'save_view_every': args.save_view_every,
             'use_phi_model': args.use_phi_model,
             'phi_model_name': args.phi_model_name,
@@ -457,7 +473,8 @@ def main():
         'planner_text_model_name': args.planner_text_model_name,
         'planner_history_steps': args.planner_history_steps,
         'planner_window_summary_channel': args.planner_window_summary_channel,
-        'memcompiler_view_dir': args.memcompiler_view_dir,
+        'memprism_view_dir': args.memprism_view_dir,
+        'memcompiler_view_dir': args.memprism_view_dir,
         'save_view_every': args.save_view_every,
         'use_phi_model': args.use_phi_model,
         'phi_model_name': args.phi_model_name,

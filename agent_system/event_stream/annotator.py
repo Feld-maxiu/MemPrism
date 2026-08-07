@@ -506,7 +506,7 @@ class EventAnnotator:
             else "(none yet)"
         )
         return (
-            "You are phi, a structured event annotator for MemCompiler.\n"
+            "You are phi, a structured event annotator for MemPrism.\n"
             "Extract only observable state changes from the CURRENT event. "
             "Return one JSON object only, without markdown fences.\n\n"
             "The attached image is the POST-ACTION camera observation for "
@@ -643,7 +643,7 @@ class EventAnnotator:
                 "origin at its top-left; they are not normalized.\n"
             )
         return (
-            "You are phi, a visual grounding annotator for MemCompiler.\n"
+            "You are phi, a visual grounding annotator for MemPrism.\n"
             "The attached image is the POST-ACTION camera observation for "
             "the CURRENT event.\n"
             "Locate only the candidate entities listed below and return one "
@@ -1329,7 +1329,7 @@ class EventAnnotator:
         existing_keys = ", ".join(sorted(self._delta_key_history)) if self._delta_key_history else "(none yet)"
 
         return (
-            "You are phi, a structured event annotator for MemCompiler.\n"
+            "You are phi, a structured event annotator for MemPrism.\n"
             "Extract ALL state changes from the current event. Return JSON only.\n"
             "Return Schema:\n"
             "{\n"

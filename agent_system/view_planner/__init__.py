@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""MemCompiler view planner package."""
+"""MemPrism Router implementation and compatibility exports."""
 
 from .encoder import (
     DEFAULT_MINILM_CACHE_FOLDER,
@@ -26,6 +26,9 @@ from .encoder import (
     extract_global_stats,
 )
 from .planner import ViewPlanner
+
+ViewRouter = ViewPlanner
+
 from .training import (
     BCTrainer,
     CandidateVerificationRecord,
@@ -35,6 +38,7 @@ from .training import (
     DPOTrainer,
     JointTrainer,
     MemCompilerTrainingFlow,
+    MemPrismTrainingFlow,
     OfflineLabeler,
     PreferenceDataset,
     SoftDistillationDataset,
@@ -77,6 +81,7 @@ __all__ = [
     "extract_global_stats",
     "PositionalEncoding",
     "ViewPlanner",
+    "ViewRouter",
     "OfflineLabeler",
     "UtilityWeights",
     "BCTrainer",
@@ -91,6 +96,7 @@ __all__ = [
     "DPOPairDataset",
     "DPOTrainer",
     "MemCompilerTrainingFlow",
+    "MemPrismTrainingFlow",
     "TeacherTrainingRecord",
     "TeacherActionScore",
     "build_action_conditioned_view_teacher_prompt",

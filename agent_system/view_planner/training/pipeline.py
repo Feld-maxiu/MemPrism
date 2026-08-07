@@ -3,7 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""High-level Step A-D data generation flow for MemCompiler."""
+"""High-level Step A-D data generation flow for MemPrism."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ class CandidateVerificationRecord:
 
 
 class MemCompilerTrainingFlow:
-    """Orchestrates the new non-rollout MemCompiler training-data flow."""
+    """Compatibility implementation of the MemPrism training-data flow."""
 
     def __init__(
         self,
@@ -176,3 +176,6 @@ class MemCompilerTrainingFlow:
             candidate_scores=candidate_scores,
             dpo_pairs=dpo_pairs,
         )
+
+
+MemPrismTrainingFlow = MemCompilerTrainingFlow

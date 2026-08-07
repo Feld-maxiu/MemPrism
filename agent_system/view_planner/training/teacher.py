@@ -51,7 +51,7 @@ def build_action_conditioned_view_teacher_prompt(
 ) -> str:
     """Build the action-conditioned view teacher prompt (V3 simplified)."""
     if action_space_description is None:
-        action_space_description = get_action_space_description()
+        action_space_description = get_action_space_description(include_legacy=False)
 
     payload = {
         "observation": observation,
@@ -63,7 +63,7 @@ def build_action_conditioned_view_teacher_prompt(
     }
 
     return (
-        "You are a view teacher for MemCompiler. Your job: select a view action "
+        "You are a view teacher for MemPrism. Your job: select a view action "
     "(tau, window, filter, gamma) that best exposes the historical structure "
     "a frozen target VLM needs in order to predict the reference next action.\n\n"
 
@@ -311,11 +311,13 @@ def build_mind2web_action_conditioned_view_teacher_prompt(
     windows are large and web state is better represented as interaction trace.
     """
     if action_space_description is None:
-        raw_space = get_action_space_description()
+        raw_space = get_action_space_description(include_legacy=False)
         action_space_description = {
+            "schema_version": raw_space["schema_version"],
+            "fingerprint": raw_space["fingerprint"],
             "tau": raw_space["tau"],
-            "window": raw_space["sigma"]["window"],
-            "filter": raw_space["sigma"]["filter"],
+            "window": raw_space["window"],
+            "filter": raw_space["filter"],
             "gamma": raw_space["gamma"],
             "num_actions": raw_space["num_actions"],
         }
@@ -332,7 +334,7 @@ def build_mind2web_action_conditioned_view_teacher_prompt(
     }
 
     return (
-        "You are a Mind2Web view teacher for MemCompiler. Your job is to select "
+        "You are a Mind2Web view teacher for MemPrism. Your job is to select "
         "a view action (tau, window, filter, gamma) that best exposes the "
         "historical web interaction structure a frozen target VLM needs in "
         "order to predict the reference next action.\n\n"

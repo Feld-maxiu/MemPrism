@@ -12,7 +12,7 @@ The downstream evaluator still uses the main comparison model specified by
 
 Usage:
   # 1. Start vLLM server
-  vllm serve /home/Administrator/models/Qwen3-VL-8B-Instruct --port 8000
+  vllm serve Qwen/Qwen3-VL-8B-Instruct --port 8000
 
   # 2. Run evaluation
   python scripts/evaluate_optical_view_vs_text_mind2web.py \
@@ -21,7 +21,7 @@ Usage:
     --api-base http://localhost:8000/v1 \
     --model-name Qwen3-VL-8B-Instruct \
     --phi-backend qwen \
-    --qwen-model-path /home/Administrator/models/Qwen3-VL-2B-Instruct \
+    --qwen-model-path Qwen/Qwen3-VL-2B-Instruct \
     --limit 50 \
     --output results/mind2web_text_vs_view.json
 """
@@ -1917,7 +1917,7 @@ def main():
     parser.add_argument("--api-base", default="http://localhost:8000/v1")
     parser.add_argument("--model-name", default="Qwen3-VL-8B-Instruct")
     parser.add_argument("--phi-backend", choices=["none", "qwen", "api", "vllm"], default="qwen")
-    parser.add_argument("--qwen-model-path", default="/home/Administrator/models/Qwen3-VL-2B-Instruct")
+    parser.add_argument("--qwen-model-path", default="Qwen/Qwen3-VL-2B-Instruct")
     parser.add_argument("--phi-api-base", default="")
     parser.add_argument("--phi-model-name", default="")
     parser.add_argument("--phi-max-new-tokens", type=int, default=256)

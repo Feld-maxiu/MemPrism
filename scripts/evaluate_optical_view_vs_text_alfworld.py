@@ -12,7 +12,7 @@ The downstream evaluator still uses the main comparison model specified by
 
 Usage:
   # 1. Start vLLM server
-  vllm serve /home/Administrator/models/Qwen3-VL-8B-Instruct --port 8000
+  vllm serve Qwen/Qwen3-VL-8B-Instruct --port 8000
 
   # 2. Run evaluation
   python scripts/evaluate_optical_view_vs_text_alfworld.py \
@@ -22,7 +22,7 @@ Usage:
     --model-name Qwen3-VL-8B-Instruct \
     --phi-backend vllm \
     --phi-api-base http://localhost:8001/v1 \
-    --phi-model-name /home/Administrator/models/Qwen3-VL-2B-Instruct \
+    --phi-model-name Qwen/Qwen3-VL-2B-Instruct \
     --limit 50 \
     --output results/alfworld_text_vs_view.json
 """
@@ -571,7 +571,6 @@ def _append_step_to_stream(
             "action_label": action_label,
             "entity_hint": entity_hint,
             "dataset": "alfworld",
-            "interaction_delta": True,
             "task_goal": task_goal or "",
             "task_entities": task_entities,
         }],
@@ -1711,9 +1710,9 @@ def main():
     parser.add_argument("--api-base", default="http://localhost:8000/v1")
     parser.add_argument("--model-name", default="Qwen3-VL-8B-Instruct")
     parser.add_argument("--phi-backend", choices=["none", "qwen", "api", "vllm"], default="vllm")
-    parser.add_argument("--qwen-model-path", default="/home/Administrator/models/Qwen3-VL-2B-Instruct")
+    parser.add_argument("--qwen-model-path", default="Qwen/Qwen3-VL-2B-Instruct")
     parser.add_argument("--phi-api-base", default="http://localhost:8001/v1")
-    parser.add_argument("--phi-model-name", default="/home/Administrator/models/Qwen2.5-VL-7B-Instruct")
+    parser.add_argument("--phi-model-name", default="Qwen/Qwen2.5-VL-7B-Instruct")
     parser.add_argument("--phi-max-new-tokens", type=int, default=1024)
     parser.add_argument("--phi-timeout", type=int, default=300)
     parser.add_argument("--limit", type=int, default=0, help="max trajectories to evaluate (0=all)")

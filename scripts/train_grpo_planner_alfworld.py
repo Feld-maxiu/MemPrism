@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sparse GRPO training for the MemCompiler ALFWorld view planner.
+"""Sparse GRPO training for the MemPrism ALFWorld view planner.
 
 This script keeps the task VLM, view compiler, and event extractor frozen. It
 updates the lightweight view planner initialized from a Step D1 checkpoint.
@@ -38,7 +38,10 @@ from agent_system.event_stream.event_stream import EventStream  # noqa: E402
 from agent_system.view_compiler.compiler import OpticCompiler  # noqa: E402
 from agent_system.view_compiler.view_types import ALL_VIEW_ACTIONS, get_action_by_index, view_action_to_dict  # noqa: E402
 from agent_system.view_planner.encoder import EventWindowSummarizer, MiniLMTextEncoder  # noqa: E402
-from agent_system.view_planner.training.joint_trainer import action_index_to_axes  # noqa: E402
+from agent_system.view_planner.training.joint_trainer import (  # noqa: E402
+    action_index_to_axes,
+    action_index_to_factors,
+)
 from scripts.evaluate_gpt_reference_policy_alfworld import (  # noqa: E402
     _check_alfworld_data,
     as_llm_action,
@@ -157,7 +160,7 @@ def jsonable(value: Any) -> Any:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Train the MemCompiler ALFWorld view planner with sparse grouped GRPO.",
+        description="Train the MemPrism ALFWorld view planner with sparse grouped GRPO.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--alfworld-data", default=os.environ.get("ALFWORLD_DATA", "~/.cache/alfworld"))
@@ -200,7 +203,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ray-local-mode", action="store_true")
 
     parser.add_argument("--api-base", default="http://localhost:8000/v1")
-    parser.add_argument("--model-name", default="/home/Administrator/models/Qwen2.5-VL-7B-Instruct")
+    parser.add_argument("--model-name", default="Qwen/Qwen2.5-VL-7B-Instruct")
     parser.add_argument("--api-concurrency", type=int, default=32)
     parser.add_argument("--task-temperature", type=float, default=0.0)
     parser.add_argument("--max-new-tokens", type=int, default=256)
@@ -214,9 +217,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--mock", action="store_true", help="Use fallback admissible actions instead of calling the frozen task VLM.")
 
     parser.add_argument("--phi-backend", choices=["none", "qwen", "api", "vllm"], default="vllm")
-    parser.add_argument("--qwen-model-path", default="/home/Administrator/models/Qwen3-VL-2B-Instruct")
+    parser.add_argument("--qwen-model-path", default="Qwen/Qwen3-VL-2B-Instruct")
     parser.add_argument("--phi-api-base", default="http://localhost:8001/v1")
-    parser.add_argument("--phi-model-name", default="/home/Administrator/models/Qwen3-VL-2B-Instruct")
+    parser.add_argument("--phi-model-name", default="Qwen/Qwen3-VL-2B-Instruct")
     parser.add_argument("--phi-max-new-tokens", type=int, default=1024)
     parser.add_argument("--phi-timeout", type=int, default=300)
 
@@ -253,7 +256,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dropout", type=float, default=None)
 
     parser.add_argument("--wandb", action="store_true")
-    parser.add_argument("--wandb-project", default=os.environ.get("WANDB_PROJECT", "memcompiler-view"))
+    parser.add_argument("--wandb-project", default=os.environ.get("WANDB_PROJECT", "memprism-view"))
     parser.add_argument("--wandb-entity", default=os.environ.get("WANDB_ENTITY"))
     parser.add_argument("--wandb-run-name", default=os.environ.get("WANDB_NAME"))
     parser.add_argument("--wandb-mode", default=os.environ.get("WANDB_MODE", "online"))
@@ -501,6 +504,20 @@ def action_distribution_metrics(action_indices: Sequence[int], prefix: str) -> D
             metrics[f"{prefix}/view_action/{idx}"] = float(count / total)
 
     idx_tensor = torch.tensor([int(idx) for idx in action_indices], dtype=torch.long)
+    relation, window, outcome, granularity = action_index_to_factors(idx_tensor)
+    for name, values, classes in (
+        ("relation", relation, 4),
+        ("window", window, 3),
+        ("outcome", outcome, 4),
+        ("granularity", granularity, 3),
+    ):
+        counts = torch.bincount(values, minlength=classes).to(dtype=torch.float32)
+        probs = counts / counts.sum().clamp_min(1.0)
+        for i, value in enumerate(probs.tolist()):
+            if value:
+                metrics[f"{prefix}/view_{name}/{i}"] = float(value)
+
+    # Legacy combined-scope metrics remain for existing dashboards.
     tau, sigma, gamma = action_index_to_axes(idx_tensor)
     for name, values, classes in (("tau", tau, 4), ("sigma", sigma, 12), ("gamma", gamma, 3)):
         counts = torch.bincount(values, minlength=classes).to(dtype=torch.float32)

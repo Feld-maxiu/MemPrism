@@ -1,46 +1,43 @@
-# MemCompiler
+# MemPrism
 
-MemCompiler is an adaptive optical-memory system for long-horizon embodied
-agents. It converts raw interaction history into structured events, selects a
-task-conditioned memory view, and renders that view as a compact image for a
-vision-language policy.
+MemPrism constructs task-conditioned relational working-memory views for a
+frozen task policy. This README documents the public **ALFRED training** and
+**EB-ALFRED evaluation** pipeline.
 
-This README documents the public **ALFRED training** and **EB-ALFRED
-evaluation** pipeline. It does not describe the inherited AgentOCR benchmark
-recipes.
+The command blocks in this guide remain backward compatible with the released
+pre-rename pipeline: legacy `MEMCOMPILER_*`, planner-named flags, and launcher
+filenames map to the same implementations and checkpoint format. Canonical
+configuration may instead use `MEMPRISM_ROOT`, `MEMPRISM_PY`, and
+`ROUTER_CHECKPOINT`.
 
 ## Method at a glance
 
 ```text
-ALFRED observation + action + environment feedback
+ALFRED action + synchronized RGB/text feedback
                          |
                          v
-              synchronized RawEvent snapshot
+       Recorder: RawEvent -> Phi -> EventStream
                          |
                          v
-       Phi stage 1: action, entity, state deltas
+        Router: select 1 of 144 joint actions
                          |
                          v
-       Phi stage 2: grounding boxes for candidates
+       Composer: build the relational structure
                          |
                          v
-                    EventStream
+       Render: deterministic optical working memory
                          |
                          v
-       learned view policy selects 1 of 144 views
-                         |
-                         v
-               view compiler + renderer
-                         |
-                         v
-         compact memory image -> task VLM -> action
+              frozen task VLM -> action
+
+       Adapter (training only): SFT / grouped GRPO
 ```
 
 The released ALFRED configuration uses:
 
 - **Qwen2.5-VL-7B-Instruct** as the task policy;
 - **Qwen3.5-2B** as the two-stage event annotator, Phi;
-- **all-MiniLM-L6-v2** for planner text features;
+- **all-MiniLM-L6-v2** for Router text features;
 - a 144-action view space:
   `4 view types x 3 time windows x 4 outcome filters x 3 granularities`.
 
@@ -108,7 +105,7 @@ For the reference pipeline, use:
 | official ALFRED | `f91f4c0c96c7a29f33d0557f86b0a21035379b3b` |
 | task model | `Qwen/Qwen2.5-VL-7B-Instruct` |
 | Phi model | `Qwen/Qwen3.5-2B` |
-| planner text model | `sentence-transformers/all-MiniLM-L6-v2` |
+| Router text model | `sentence-transformers/all-MiniLM-L6-v2` |
 
 The EmbodiedBench patch is required. It supplies post-action RGB/metadata
 synchronization, stale-`find` frame refresh, corresponding-frame image saves,
@@ -126,11 +123,24 @@ older simulator stack than current SGLang:
 
 | Environment | Tested core versions | Role |
 | --- | --- | --- |
-| simulator | Python 3.9.20, Torch 2.4.0, AI2-THOR 2.1.0, NumPy 1.26.4, Transformers 4.57.6 | Unity, rollout workers, planner update |
+| simulator | Python 3.9.20, Torch 2.4.0, AI2-THOR 2.1.0, NumPy 1.26.4, Transformers 4.57.6 | Unity, rollout workers, Router update |
 | server | Python 3.12, Torch 2.11.0, SGLang 0.5.14, Transformers 5.8.1 | Qwen OpenAI-compatible endpoints |
 
 Do not install ALFRED's historical Torch 1.1 requirements into the simulator
 environment.
+
+The Unity wrapper also requires Xorg and the exact Ubuntu Mono font path used by
+EmbodiedBench:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends \
+  xserver-xorg-core x11-utils fonts-ubuntu
+```
+
+Without `Xorg`, `startx.py` cannot create the NVIDIA displays. Without
+`fonts-ubuntu`, `thor_connector.py` fails after Unity starts because it loads
+`/usr/share/fonts/truetype/ubuntu/UbuntuMono-B.ttf` directly.
 
 ## Installation
 
@@ -183,8 +193,23 @@ conda run -n embench python -m pip install \
 ```
 
 The launchers add both repositories to `PYTHONPATH`, so installing
-MemCompiler's inherited full veRL dependency set is not required for ALFRED
+MemPrism's inherited full veRL dependency set is not required for ALFRED
 rollouts.
+
+Pre-download the 390 MB AI2-THOR 2.1.0 Unity build before starting a multi-GPU
+run. AI2-THOR verifies the archive against the checksum embedded in its package
+and stores it under `~/.ai2thor/releases`:
+
+```bash
+conda run -n embench python - <<'PY'
+from ai2thor.controller import Controller
+Controller().download_binary()
+PY
+```
+
+The Router also needs `sentence-transformers/all-MiniLM-L6-v2`. Online runs may
+use the model ID in `paper.env`; offline runs should download it first and set
+`PLANNER_TEXT_MODEL` to the local directory.
 
 ### 3. Create the model-server environment
 
@@ -230,8 +255,11 @@ cp configs/alfred/paper.env.example configs/alfred/paper.env
 $EDITOR configs/alfred/paper.env
 ```
 
-At minimum, set `MEMCOMPILER_ROOT`, `EMBODIEDBENCH_ROOT`, `ALFRED_ROOT`,
-`EMBENCH_PY`, `MEMCOMPILER_PY`, and the three checkpoint paths.
+At minimum, set `MEMPRISM_ROOT`, `EMBODIEDBENCH_ROOT`, `ALFRED_ROOT`,
+`EMBENCH_PY`, `MEMPRISM_PY`, `MODEL_PATH`, `PHI_MODEL_PATH`, and the Router/
+initial/reference checkpoint paths. For offline runs, set `PLANNER_TEXT_MODEL`
+to the local MiniLM directory. The legacy `MEMCOMPILER_*` and
+`PLANNER_CHECKPOINT` names remain accepted aliases.
 
 Run the preflight:
 
@@ -284,7 +312,7 @@ Evaluation results are written to:
 running/eb_alfred/<model>_<experiment>/
   worker_<id>/<subset>/
     images/
-    memcompiler_views/episode_<id>/
+    memprism_views/episode_<id>/
     structured_events/*.jsonl
     results/
   results/summary.json
@@ -314,7 +342,7 @@ The paper configuration is:
 | trajectories per iteration | 128 |
 | rollout workers | 8 |
 | maximum environment steps | 30 |
-| maximum planner attempts | 60 |
+| maximum Router attempts | 60 |
 | reward | `success + 0.2 * progress` |
 | learning rate | `3e-6` |
 | KL coefficient | `0.2` |
@@ -333,7 +361,7 @@ bash scripts/alfred/train_grpo.sh configs/alfred/paper.env
 ```
 
 GPU assignment in the example config is task model GPU 0, Phi GPU 1, and
-planner update GPU 2. The eight Unity workers use screens `:1.0` to `:1.7`.
+Router update GPU 2. The eight Unity workers use screens `:1.0` to `:1.7`.
 
 GRPO compares the 16 rewards within each task group. A constant-reward group
 has zero advantage and does not update the optimizer. Checkpoints include the
@@ -354,7 +382,7 @@ Enable W&B in `configs/alfred/paper.env`:
 ```bash
 WANDB=1
 WANDB_ENTITY=your-entity
-WANDB_PROJECT=memcompiler-alfred-grpo
+WANDB_PROJECT=memprism-alfred-grpo
 WANDB_NAME=alfred-grpo
 ```
 
@@ -403,6 +431,7 @@ Static launcher checks:
 ```bash
 bash -n scripts/alfred/*.sh
 bash -n scripts/run_eb_alfred_memcompiler_planner.sh
+bash -n scripts/run_eb_alfred_memprism_router.sh
 python -m compileall -q \
   agent_system/environments/env_package/eb_alfred \
   scripts/train_grpo_planner_eb_alfred.py \
@@ -455,7 +484,7 @@ load average should be well below the core count.
 
 ## Acknowledgements
 
-MemCompiler was developed from
+MemPrism was developed from
 [AgentOCR](https://github.com/langfengQ/AgentOCR), which itself builds on
 [verl-agent](https://github.com/langfengQ/verl-agent) and
 [veRL](https://github.com/volcengine/verl). The ALFRED pipeline uses

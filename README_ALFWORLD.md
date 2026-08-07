@@ -1,12 +1,22 @@
-# MemCompiler: ALFWorld Sparse-GRPO Reproduction
+# MemPrism: ALFWorld grouped-GRPO reproduction
 
-This guide reproduces the **ALFWorld planner GRPO stage only**. Start from the
-released D1-initialized planner checkpoint, then fine-tune the view planner
-with on-policy sparse grouped GRPO on ALFWorld text games.
+This guide reproduces the **ALFWorld Router grouped-GRPO stage only**. Start
+from the released D1-initialized Router checkpoint, then fine-tune the Router
+with on-policy grouped GRPO on ALFWorld text games.
 
 It deliberately does **not** cover reference-trajectory collection or SFT/D1
 training: those stages are represented by the released cold-start checkpoint.
-The top-level [README.md](README.md) documents the separate ALFRED pipeline.
+The top-level [README.md](README.md) links the separate ALFRED pipeline.
+
+The command blocks below are a compatibility contract. The legacy environment
+name, planner-named variables, checkpoint paths, and
+`scripts/run_grpo_planner_alfworld.sh` remain supported and execute the same
+training/evaluation implementation. Canonical new automation may call the
+wrapper below with the same environment variables and arguments:
+
+```bash
+bash scripts/run_grpo_router_alfworld.sh --save-rollouts
+```
 
 ## What is trained
 
@@ -14,10 +24,10 @@ The top-level [README.md](README.md) documents the separate ALFRED pipeline.
 ALFWorld text observation + goal + EventStream
                     |
                     v
-        MiniLM encoder + 144-action view planner
+          MiniLM encoder + 144-action Router
                     |
                     v
-       optical view compiler + deterministic renderer
+        Composer + deterministic Render module
                     |
                     v
   rendered view + recent trace -> frozen Qwen task policy
@@ -26,16 +36,17 @@ ALFWorld text observation + goal + EventStream
               admissible ALFWorld action
 ```
 
-Only the view planner is updated. The Qwen task policy, Phi event extractor,
-view compiler, renderer, and D1 reference planner are frozen. A group contains
+Only the Router is updated. The Qwen task policy, Phi event extractor,
+Composer, Render module, and D1 reference Router are frozen. A group contains
 multiple sampled trajectories for the same game. Success receives reward `1`;
 failure receives `0`. Terminal rewards are normalized within the group and
-applied to every planner action in the trajectory. The objective is clipped
+applied to every Router action in the trajectory. The objective is clipped
 GRPO with `KL(pi_D1 || pi_theta)` and an entropy bonus.
 
-The default `planner` mode trains the planner transformer and the 144-way
-action head while freezing the entity-hint head. `head` and `encoder_head` are
-available for ablations, but are not the default reproduction setting.
+The legacy `planner` train-mode value trains the Router transformer and the
+144-way action head while freezing the entity-hint head. `head` and
+`encoder_head` are available for ablations, but are not the default
+reproduction setting.
 
 ## Hardware and models
 
@@ -55,8 +66,9 @@ the repository:
 - planner text encoder: `sentence-transformers/all-MiniLM-L6-v2`;
 - released D1 planner cold-start checkpoint.
 
-MiniLM is downloaded by `sentence-transformers` on its first use unless it is
-already in the Hugging Face cache.
+MiniLM is resolved through Hugging Face Transformers on first use unless it is
+already in the configured cache. Offline runs must pre-populate
+`MEMPRISM_MODEL_CACHE` as shown below.
 
 ## 1. Install
 
@@ -83,7 +95,7 @@ same constraint.
 
 ## 2. Download ALFWorld data
 
-Install the official ALFWorld package to obtain the data downloader. MemCompiler
+Install the official ALFWorld package to obtain the data downloader. MemPrism
 uses its vendored ALFWorld environment implementation at runtime. Avoid the
 `[full]` extra: it pulls `visdom`, which fails to build on `setuptools>=83`
 (it imports the removed `pkg_resources` module). The runtime only needs the
@@ -126,8 +138,12 @@ Download the models and the released D1 planner checkpoint to local storage:
 export POLICY_MODEL=/models/Qwen2.5-VL-7B-Instruct
 export PHI_MODEL=/models/Qwen3-VL-2B-Instruct
 export INIT_CKPT=/checkpoints/memcompiler_alfworld_d1.pt
+export MEMPRISM_MODEL_CACHE=/models/cache
 
+# MiniLM must resolve at this path for offline runs:
+# $MEMPRISM_MODEL_CACHE/sentence-transformers/all-MiniLM-L6-v2
 test -f "$INIT_CKPT"
+test -f "$MEMPRISM_MODEL_CACHE/sentence-transformers/all-MiniLM-L6-v2/config.json"
 ```
 
 `INIT_CKPT` is both the initial trainable policy and, by default, the fixed D1
@@ -144,6 +160,7 @@ ALFWORLD_DATA="$ALFWORLD_DATA" \
 POLICY_MODEL="$POLICY_MODEL" \
 PHI_MODEL="$PHI_MODEL" \
 INIT_CKPT="$INIT_CKPT" \
+MEMPRISM_MODEL_CACHE="$MEMPRISM_MODEL_CACHE" \
 ITERATIONS=1 \
 SAMPLES_PER_ITERATION=2 \
 GROUP_SIZE=2 \
@@ -191,7 +208,7 @@ Launch training:
 ```bash
 WANDB=1 \
 WANDB_ENTITY=your-wandb-entity \
-WANDB_PROJECT=memcompiler-view \
+WANDB_PROJECT=memprism-view \
 WANDB_RUN_NAME=alfworld-grpo-d1-planner \
 ALFWORLD_DATA="$ALFWORLD_DATA" \
 POLICY_MODEL="$POLICY_MODEL" \

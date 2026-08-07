@@ -6,8 +6,8 @@ set -euo pipefail
 set -x
 
 ENGINE="${ENGINE:-vllm}"
-MODEL_PATH="${MODEL_PATH:-/home/Administrator/models/Qwen2.5-VL-7B-Instruct}"
-WEBSHOP_DATA_ROOT="${WEBSHOP_DATA_ROOT:-/home/Administrator/.cache/webshop}"
+MODEL_PATH="${MODEL_PATH:-Qwen/Qwen2.5-VL-7B-Instruct}"
+WEBSHOP_DATA_ROOT="${WEBSHOP_DATA_ROOT:?Set WEBSHOP_DATA_ROOT to the WebShop dataset root}"
 SEED="${SEED:-123}"
 
 TRAIN_DATA_SIZE="${TRAIN_DATA_SIZE:-16}"
@@ -31,9 +31,9 @@ export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1,2,3}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WEBSHOP_PACKAGE_DIR="${REPO_ROOT}/agent_system/environments/env_package/webshop/webshop"
-WEBSHOP_CLEAN_SITE_PACKAGES="${WEBSHOP_CLEAN_SITE_PACKAGES:-/home/Administrator/miniconda3/envs/webshop_clean/lib/python3.8/site-packages}"
+WEBSHOP_CLEAN_SITE_PACKAGES="${WEBSHOP_CLEAN_SITE_PACKAGES:-}"
 
-if [[ "${PYTHONPATH:-}" == *"${WEBSHOP_CLEAN_SITE_PACKAGES}"* ]]; then
+if [[ -n "${WEBSHOP_CLEAN_SITE_PACKAGES}" && "${PYTHONPATH:-}" == *"${WEBSHOP_CLEAN_SITE_PACKAGES}"* ]]; then
     echo "Removing webshop_clean site-packages from PYTHONPATH for this run."
     CLEANED_PYTHONPATH=":${PYTHONPATH}:"
     CLEANED_PYTHONPATH="${CLEANED_PYTHONPATH//:${WEBSHOP_CLEAN_SITE_PACKAGES}:/:}"
@@ -101,7 +101,7 @@ try:
     import gym  # noqa: F401
 except ModuleNotFoundError as exc:
     raise SystemExit(
-        "Missing dependency: gym. Install it in the MemCompiler environment with:\n"
+        "Missing dependency: gym. Install it in the active MemPrism environment with:\n"
         "  pip install gym==0.24.0\n"
         "Then rerun this script."
     ) from exc

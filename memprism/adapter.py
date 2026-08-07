@@ -1,0 +1,43 @@
+"""Adapter: action-conditioned supervision and view-policy optimization."""
+
+from agent_system.view_planner.training import (
+    BCTrainer,
+    DPOPairDataset,
+    DPOTrainer,
+    JointTrainer,
+    MemPrismTrainingFlow,
+    SoftDistillationDataset,
+    SoftDistillationTrainer,
+    TeacherActionScore,
+    TeacherTrainingRecord,
+    ViewPlanningDataset,
+    action_index_to_factors,
+    build_action_conditioned_view_teacher_prompt,
+    factors_to_action_index,
+    build_mind2web_action_conditioned_view_teacher_prompt,
+    normalize_teacher_distribution,
+    teacher_distribution_to_dense,
+    teacher_rationales_for_logging,
+    teacher_top_actions,
+)
+
+__all__ = [
+    "BCTrainer",
+    "DPOPairDataset",
+    "DPOTrainer",
+    "JointTrainer",
+    "MemPrismTrainingFlow",
+    "SoftDistillationDataset",
+    "SoftDistillationTrainer",
+    "TeacherActionScore",
+    "TeacherTrainingRecord",
+    "ViewPlanningDataset",
+    "action_index_to_factors",
+    "build_action_conditioned_view_teacher_prompt",
+    "factors_to_action_index",
+    "build_mind2web_action_conditioned_view_teacher_prompt",
+    "normalize_teacher_distribution",
+    "teacher_distribution_to_dense",
+    "teacher_rationales_for_logging",
+    "teacher_top_actions",
+]

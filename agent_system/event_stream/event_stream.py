@@ -103,7 +103,7 @@ class ScopeFilter:
             re = raw_events[i]
             se = structured_events[i] if i < len(structured_events) else None
             if self._accept(re, se):
-                filtered.append(re, se, track_repeats=False)
+                filtered._append_preserved(re, se, env_idx=0)
 
         return filtered
 
@@ -211,6 +211,30 @@ class EventStream:
     # ------------------------------------------------------------------
     #  Append  (called by environment manager after each env step)
     # ------------------------------------------------------------------
+
+    def _append_preserved(
+        self,
+        raw: RawEvent,
+        structured: Optional[StructuredEvent],
+        env_idx: int = 0,
+    ) -> None:
+        """Append an existing event without revalidating or mutating it.
+
+        Scope-filtered streams are read-only snapshots of an existing history.
+        Replaying their events through ``append`` would reconcile deltas again
+        and mutate the source ``StructuredEvent``, violating the EventStream
+        source-of-truth invariant.
+        """
+        self._raw[env_idx].append(raw)
+        self._structured[env_idx].append(structured)
+        self._step_counts[env_idx] += 1
+        if structured is not None:
+            for delta in structured.delta_s:
+                key = str(getattr(delta, "key", "") or "").strip()
+                if key:
+                    self._state_memory[env_idx][key] = getattr(
+                        delta, "new_value", None
+                    )
 
     def append(
         self,

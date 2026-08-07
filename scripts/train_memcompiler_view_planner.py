@@ -1,4 +1,4 @@
-"""Train the MemCompiler view planner with optional DDP and wandb logging.
+"""Train the MemPrism view planner with optional DDP and wandb logging.
 
 The script consumes offline records produced by Step B and Step C:
 
@@ -51,12 +51,24 @@ if str(REPO_ROOT) not in sys.path:
 
 from agent_system.view_compiler.view_types import (  # noqa: E402
     ALL_VIEW_ACTIONS,
+    CHECKPOINT_SCHEMA_VERSION,
+    VIEW_ACTION_SCHEMA_VERSION,
     ViewAction,
+    get_action_space_fingerprint,
+    validate_action_space_metadata,
     view_action_from_dict,
 )
-from agent_system.view_planner.encoder import DEFAULT_MINILM_MODEL_NAME, GLOBAL_STATS_KEYS, ViewEncoder  # noqa: E402
+from agent_system.view_planner.encoder import (  # noqa: E402
+    DEFAULT_MINILM_MODEL_NAME,
+    GLOBAL_STATS_KEYS,
+    WINDOW_SUMMARY_CHANNELS,
+    ViewEncoder,
+)
 from agent_system.view_planner.planner import ViewPlanner  # noqa: E402
-from agent_system.view_planner.training.joint_trainer import action_index_to_axes  # noqa: E402
+from agent_system.view_planner.training.joint_trainer import (  # noqa: E402
+    action_index_to_axes,
+    action_index_to_factors,
+)
 from agent_system.view_planner.training.teacher import (  # noqa: E402
     normalize_teacher_distribution,
     teacher_distribution_to_dense,
@@ -69,7 +81,7 @@ FEATURE_MODES = ("auto", "encoder", "z")
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Train MemCompiler Enc + pi_view with D1 distillation and D2 DPO.",
+        description="Train MemPrism Enc + pi_view with D1 distillation and D2 DPO.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--distill-data", type=Path, default=None)
@@ -81,7 +93,7 @@ def parse_args() -> argparse.Namespace:
         help="Optional ALFWorld reference trajectory JSONL. Used for provenance and data sanity summaries only.",
     )
     parser.add_argument("--stage", choices=["d1", "d2", "both"], default="both")
-    parser.add_argument("--output-dir", type=Path, default=Path("checkpoints/memcompiler_view"))
+    parser.add_argument("--output-dir", type=Path, default=Path("checkpoints/memprism_router"))
     parser.add_argument("--init-checkpoint", type=Path, default=None)
     parser.add_argument("--feature-mode", choices=FEATURE_MODES, default="auto")
     parser.add_argument("--smoke-test", action="store_true", help="Run the training loop on synthetic in-memory data.")
@@ -91,6 +103,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--obs-dim", type=int, default=384)
     parser.add_argument("--goal-dim", type=int, default=384)
     parser.add_argument("--text-model-name", default=DEFAULT_MINILM_MODEL_NAME)
+    parser.add_argument(
+        "--window-summary-channel",
+        choices=WINDOW_SUMMARY_CHANNELS,
+        default=os.environ.get("MEMPRISM_WINDOW_SUMMARY_CHANNEL", "legacy"),
+        help="Feature contract used when the precomputed window summary was built.",
+    )
     parser.add_argument("--n-heads", type=int, default=8)
     parser.add_argument("--n-layers", type=int, default=4)
     parser.add_argument("--d-feedforward", type=int, default=1024)
@@ -121,7 +139,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--amp", choices=["bf16", "fp16", "none"], default="bf16")
 
     parser.add_argument("--wandb", action="store_true")
-    parser.add_argument("--wandb-project", default=os.environ.get("WANDB_PROJECT", "memcompiler-view"))
+    parser.add_argument("--wandb-project", default=os.environ.get("WANDB_PROJECT", "memprism-view"))
     parser.add_argument("--wandb-entity", default=os.environ.get("WANDB_ENTITY"))
     parser.add_argument("--wandb-run-name", default=os.environ.get("WANDB_NAME"))
     parser.add_argument("--wandb-mode", default=os.environ.get("WANDB_MODE", "online"))
@@ -675,9 +693,11 @@ def selected_axis_distribution(
     if loader is None:
         return {}
     model.eval()
-    tau_counts = torch.zeros(5, dtype=torch.float64, device=device)
+    relation_counts = torch.zeros(4, dtype=torch.float64, device=device)
+    window_counts = torch.zeros(3, dtype=torch.float64, device=device)
+    outcome_counts = torch.zeros(4, dtype=torch.float64, device=device)
+    granularity_counts = torch.zeros(3, dtype=torch.float64, device=device)
     sigma_counts = torch.zeros(12, dtype=torch.float64, device=device)
-    gamma_counts = torch.zeros(3, dtype=torch.float64, device=device)
     total = torch.zeros(1, dtype=torch.float64, device=device)
     with torch.no_grad():
         for i, batch in enumerate(loader):
@@ -685,22 +705,44 @@ def selected_axis_distribution(
                 break
             batch = move_batch(batch, device)
             idx = model(batch).argmax(dim=-1)
-            tau, sigma, gamma = action_index_to_axes(idx)
-            tau_counts += torch.bincount(tau, minlength=5).to(device=device, dtype=torch.float64)
+            relation, window, outcome, granularity = action_index_to_factors(idx)
+            _, sigma, _ = action_index_to_axes(idx)
+            relation_counts += torch.bincount(relation, minlength=4).to(device=device, dtype=torch.float64)
+            window_counts += torch.bincount(window, minlength=3).to(device=device, dtype=torch.float64)
+            outcome_counts += torch.bincount(outcome, minlength=4).to(device=device, dtype=torch.float64)
+            granularity_counts += torch.bincount(granularity, minlength=3).to(device=device, dtype=torch.float64)
             sigma_counts += torch.bincount(sigma, minlength=12).to(device=device, dtype=torch.float64)
-            gamma_counts += torch.bincount(gamma, minlength=3).to(device=device, dtype=torch.float64)
             total += idx.numel()
 
+    count_tensors = (
+        relation_counts,
+        window_counts,
+        outcome_counts,
+        granularity_counts,
+        sigma_counts,
+        total,
+    )
     if dist.is_available() and dist.is_initialized():
-        for tensor in (tau_counts, sigma_counts, gamma_counts, total):
+        for tensor in count_tensors:
             dist.all_reduce(tensor, op=dist.ReduceOp.SUM)
     denom = max(float(total.item()), 1.0)
     metrics: Dict[str, float] = {}
-    for i, value in enumerate((tau_counts / denom).tolist()):
+    canonical = (
+        ("relation", relation_counts),
+        ("window", window_counts),
+        ("outcome", outcome_counts),
+        ("granularity", granularity_counts),
+    )
+    for name, counts in canonical:
+        for i, value in enumerate((counts / denom).tolist()):
+            metrics[f"selected_{name}/{i}"] = float(value)
+
+    # Existing dashboards keep their historical keys.
+    for i, value in enumerate((relation_counts / denom).tolist()):
         metrics[f"selected_tau/{i}"] = float(value)
     for i, value in enumerate((sigma_counts / denom).tolist()):
         metrics[f"selected_sigma/{i}"] = float(value)
-    for i, value in enumerate((gamma_counts / denom).tolist()):
+    for i, value in enumerate((granularity_counts / denom).tolist()):
         metrics[f"selected_gamma/{i}"] = float(value)
     return metrics
 
@@ -717,6 +759,15 @@ def save_checkpoint(
     path.parent.mkdir(parents=True, exist_ok=True)
     module = unwrap_model(model)
     checkpoint = {
+        "checkpoint_schema_version": CHECKPOINT_SCHEMA_VERSION,
+        "method_name": "MemPrism",
+        "view_action_schema_version": VIEW_ACTION_SCHEMA_VERSION,
+        "view_action_space_fingerprint": get_action_space_fingerprint(),
+        "window_summary_channel": getattr(
+            args,
+            "window_summary_channel",
+            getattr(args, "planner_window_summary_channel", None),
+        ),
         "model_state_dict": module.state_dict(),
         "encoder_state_dict": module.encoder.state_dict(),
         "planner_state_dict": module.planner.state_dict(),
@@ -731,6 +782,7 @@ def save_checkpoint(
 
 def load_checkpoint(path: Path, model: nn.Module) -> None:
     checkpoint = load_torch(path)
+    validate_action_space_metadata(checkpoint, source=str(path))
     module = unwrap_model(model)
     if "model_state_dict" in checkpoint:
         module.load_state_dict(checkpoint["model_state_dict"], strict=False)

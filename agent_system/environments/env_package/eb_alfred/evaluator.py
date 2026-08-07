@@ -18,7 +18,7 @@ from embodiedbench.evaluator.evaluator_utils import (
 )
 from embodiedbench.main import logger
 
-from agent_system.environments.env_package.eb_alfred.planner import MemCompilerVLMPlanner, VLMPlanner
+from agent_system.environments.env_package.eb_alfred.planner import MemPrismVLMPlanner, VLMPlanner
 from agent_system.environments.env_package.eb_alfred.config.system_prompts import alfred_system_prompt
 from agent_system.environments.env_package.eb_alfred.env_filter import apply_filter
 from agent_system.view_planner.encoder import DEFAULT_MINILM_MODEL_NAME
@@ -130,10 +130,13 @@ class EB_AlfredEvaluator:
             model_type = self.config.get('model_type', 'remote')
             planner_checkpoint = self.config.get('planner_checkpoint')
             if planner_checkpoint:
-                view_save_dir = self.config.get('memcompiler_view_dir')
+                view_save_dir = (
+                    self.config.get('memprism_view_dir')
+                    or self.config.get('memcompiler_view_dir')
+                )
                 if not view_save_dir:
-                    view_save_dir = os.path.join(self.env.log_path, 'memcompiler_views')
-                self.planner = MemCompilerVLMPlanner(
+                    view_save_dir = os.path.join(self.env.log_path, 'memprism_views')
+                self.planner = MemPrismVLMPlanner(
                     self.model_name, model_type,
                     self.env.language_skill_set,
                     alfred_system_prompt, examples,

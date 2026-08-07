@@ -12,14 +12,14 @@ build-backend = "setuptools.build_meta"
 # project (PEP 621 metadata)
 # -------------------------------
 [project]
-name = "verl"
-# We'll mark the version as "dynamic" because it's read from the file "verl/version/version" 
-# (PEP 621 calls this "dynamic version"). 
-# The actual version is specified in the [tool.setuptools.dynamic] section below.
-dynamic = ["version", "dependencies", "optional-dependencies", "authors", "urls"]
+name = "memprism"
+# Runtime dependencies remain dynamic because this research repository retains
+# the benchmark-specific dependency sets inherited from veRL/AgentOCR.
+dynamic = ["version", "dependencies", "optional-dependencies"]
 
-description = "verl: Volcano Engine Reinforcement Learning for LLM"
-license = {file = "LICENSE"}  # or "Apache-2.0", if you prefer an SPDX identifier
+description = "MemPrism: task-conditioned relational memory views for long-horizon agents"
+license = "Apache-2.0"
+license-files = ["LICENSE", "Notice.txt"]
 readme = {file = "README.md", content-type = "text/markdown"}
 requires-python = ">=3.8"
 
@@ -32,7 +32,7 @@ requires-python = ">=3.8"
 line-length = 300 # TODO: Reduce this to a more reasonable value
 
 [tool.ruff.lint]
-isort = {known-first-party = ["verl"]}
+isort = {known-first-party = ["memprism", "agent_system", "verl"]}
 # c.f. https://github.com/vllm-project/vllm/blob/ce8d6b75fc0586045df75ee1568a5b5f9957251b/pyproject.toml
 select = [
     # pycodestyle
@@ -70,9 +70,14 @@ ignore = [
 # This corresponds to `include_package_data=True` in setup.py.
 include-package-data = true
 
-# We read the version from a file in 'verl/version/version'
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["memprism*", "agent_system*", "verl*", "gigpo*", "models*"]
+namespaces = true
+
+# Keep the public package version independent from the vendored veRL version.
 [tool.setuptools.dynamic]
-version = {file = "verl/version/version"}
+version = {file = "memprism/VERSION"}
 
 # If you need to mimic `package_dir={'': '.'}`:
 [tool.setuptools.package-dir]
@@ -81,6 +86,7 @@ version = {file = "verl/version/version"}
 # If you need to include specific non-Python data (like YAML files or version file):
 # This is the rough equivalent of package_data={'': ['version/*'], 'verl': ['trainer/config/*.yaml']}
 [tool.setuptools.package-data]
+memprism = ["VERSION"]
 verl = [
   "version/*",
   "trainer/config/*.yaml"

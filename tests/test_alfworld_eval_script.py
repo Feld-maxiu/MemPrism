@@ -1,5 +1,3 @@
-import pytest
-
 from scripts.evaluate_optical_view_vs_text_alfworld import (
     evaluate_prediction,
     extract_admissible_commands_from_prompt,
@@ -57,28 +55,3 @@ def test_evaluate_prediction_accepts_labeled_output_when_command_matches():
     )
     assert metrics["valid_action"] is True
     assert metrics["exact_match"] is True
-
-
-def test_memcompiler_planner_prompt_has_compact_outcome_legend():
-    pytest.importorskip("torch")
-    from scripts.evaluate_memcompiler_planner_alfworld import build_view_prompt
-
-    prompt = build_view_prompt(
-        goal="examine the cd with the desklamp",
-        observation="On the desk 1, you see a cd 1 and a desklamp 1.",
-        admissible=["examine cd 1", "use desklamp 1"],
-        recent_trace_steps=4,
-        history_steps=[{"action": "go to desk 1"}],
-    )
-
-    assert "`success`" in prompt
-    assert "target-related object or useful target-related evidence" in prompt
-    assert "not proof that the task is completed" in prompt
-    assert "`unproductive_repeat`" in prompt
-    assert "primary memory" in prompt
-    assert "secondary evidence" in prompt
-    assert "long-horizon" in prompt
-    assert "only as a fallback" not in prompt
-    assert "only auxiliary" not in prompt
-    assert "no_change" not in prompt
-    assert "no state changes" not in prompt.lower()

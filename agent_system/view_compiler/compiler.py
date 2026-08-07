@@ -318,6 +318,73 @@ class OpticCompiler:
     ):
         self._refiner = EventRefiner(model_fn) if model_fn else get_noop_refiner()
 
+    def _compose_data(
+        self,
+        stream: EventStream,
+        view_action: ViewAction,
+        env_idx: int,
+        observation: Optional[str],
+        task_goal: Optional[str],
+        include_scope_summary: bool,
+    ) -> IntermediateStruct:
+        """Build the relation-specific intermediate structure without rendering."""
+        scope_filter = view_action.scope.to_scope_filter()
+        raw_events, structured_events = scope_filter.apply(
+            stream, env_idx=env_idx
+        ).get_env_stream(0)
+
+        events = _materialize_events(raw_events, structured_events)
+        events = _merge_task_relevant_events(events, stream, env_idx, task_goal)
+        events = _ensure_dependency_chain_current_context(
+            events, stream, env_idx, view_action
+        )
+
+        extractor = _EXTRACTORS[view_action.view_type]
+        data = extractor.extract(
+            events,
+            granularity=view_action.granularity,
+            observation=observation,
+            task_goal=task_goal,
+        )
+        if include_scope_summary:
+            data.summary["outcome_filter"] = str(view_action.scope.outcome_filter)
+            data.summary["time_window"] = str(view_action.scope.time_window)
+
+        _collect_multimodal_images(data, events)
+        data = self._refiner.refine(data)
+        data = _apply_entity_highlights(
+            data,
+            active_entity=view_action.scope.active_entity,
+            observation=observation,
+            task_goal=task_goal,
+        )
+        return _attach_unfiltered_recent_events(
+            data,
+            extractor,
+            stream,
+            view_action,
+            env_idx,
+            task_goal,
+        )
+
+    def compose(
+        self,
+        stream: EventStream,
+        view_action: ViewAction,
+        env_idx: int = 0,
+        observation: Optional[str] = None,
+        task_goal: Optional[str] = None,
+    ) -> IntermediateStruct:
+        """Compose a relational working-memory structure without rendering it."""
+        return self._compose_data(
+            stream,
+            view_action,
+            env_idx,
+            observation,
+            task_goal,
+            include_scope_summary=True,
+        )
+
     # ------------------------------------------------------------------
     def compile(
         self,
@@ -349,45 +416,16 @@ class OpticCompiler:
         PIL.Image
             The rendered optical view V_t.
         """
-        # 1) Apply scope filter σ → get filtered structured events
-        scope_filter = view_action.scope.to_scope_filter()
-        raw_events, structured_events = scope_filter.apply(
-            stream, env_idx=env_idx
-        ).get_env_stream(0)
-
-        # Use structured events wherever available, fall back to raw
-        events = _materialize_events(raw_events, structured_events)
-        events = _merge_task_relevant_events(events, stream, env_idx, task_goal)
-        events = _ensure_dependency_chain_current_context(events, stream, env_idx, view_action)
-
-        # 2) C_ext: deterministic extraction
-        extractor = _EXTRACTORS[view_action.view_type]
-        data = extractor.extract(
-            events,
-            granularity=view_action.granularity,
-            observation=observation,
-            task_goal=task_goal,
+        data = self._compose_data(
+            stream,
+            view_action,
+            env_idx,
+            observation,
+            task_goal,
+            include_scope_summary=True,
         )
-        data.summary["outcome_filter"] = str(view_action.scope.outcome_filter)
-        data.summary["time_window"] = str(view_action.scope.time_window)
-
-        _collect_multimodal_images(data, events)
-
-        # 3) C_ref: neural refinement
-        data = self._refiner.refine(data)
-        data = _apply_entity_highlights(
-            data,
-            active_entity=view_action.scope.active_entity,
-            observation=observation,
-            task_goal=task_goal,
-        )
-        data = _attach_unfiltered_recent_events(data, extractor, stream, view_action, env_idx, task_goal)
-
-        # 4) R: optical rendering
         renderer = _RENDERERS[view_action.view_type]
-        image = renderer.render(data)
-
-        return image
+        return renderer.render(data)
 
     # ------------------------------------------------------------------
     def compile_with_data(
@@ -399,38 +437,16 @@ class OpticCompiler:
         task_goal: Optional[str] = None,
     ) -> Tuple[Image.Image, IntermediateStruct]:
         """Compile and also return the intermediate struct (for debugging)."""
-        scope_filter = view_action.scope.to_scope_filter()
-        raw_events, structured_events = scope_filter.apply(
-            stream, env_idx=env_idx
-        ).get_env_stream(0)
-
-        events = _materialize_events(raw_events, structured_events)
-        events = _merge_task_relevant_events(events, stream, env_idx, task_goal)
-        events = _ensure_dependency_chain_current_context(events, stream, env_idx, view_action)
-
-        extractor = _EXTRACTORS[view_action.view_type]
-        data = extractor.extract(
-            events,
-            granularity=view_action.granularity,
-            observation=observation,
-            task_goal=task_goal,
+        data = self._compose_data(
+            stream,
+            view_action,
+            env_idx,
+            observation,
+            task_goal,
+            include_scope_summary=False,
         )
-
-        _collect_multimodal_images(data, events)
-
-        data = self._refiner.refine(data)
-        data = _apply_entity_highlights(
-            data,
-            active_entity=view_action.scope.active_entity,
-            observation=observation,
-            task_goal=task_goal,
-        )
-        data = _attach_unfiltered_recent_events(data, extractor, stream, view_action, env_idx, task_goal)
-
         renderer = _RENDERERS[view_action.view_type]
-        image = renderer.render(data)
-
-        return image, data
+        return renderer.render(data), data
 
     # ------------------------------------------------------------------
     def estimate_tokens(

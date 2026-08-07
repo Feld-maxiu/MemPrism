@@ -13,7 +13,7 @@
 # limitations under the License.
 
 """
-Event dataclasses for MemCompiler event stream formalization (Section 2.2).
+Event dataclasses for the MemPrism Recorder and event stream.
 
 Defines:
   - RawEvent:        e_t = (o_t, a_t, y_t, r_t, m_t)

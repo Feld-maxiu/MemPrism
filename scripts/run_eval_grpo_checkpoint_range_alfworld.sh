@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Evaluate a range of MemCompiler GRPO planner checkpoints with the same
+# Evaluate a range of MemPrism GRPO Router checkpoints with the same
 # validation rollout path used by train_grpo_planner_alfworld.py.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,8 +18,8 @@ EVAL_DEVICE="${EVAL_DEVICE:-cuda:3}"
 API_CONCURRENCY="${API_CONCURRENCY:-16}"
 SEED="${SEED:-7}"
 
-PHI_MODEL="${PHI_MODEL:-/home/Administrator/models/Qwen3-VL-2B-Instruct}"
-POLICY_MODEL="${POLICY_MODEL:-/home/Administrator/models/Qwen2.5-VL-7B-Instruct}"
+PHI_MODEL="${PHI_MODEL:?Set PHI_MODEL to Qwen3-VL-2B-Instruct or a compatible local path}"
+POLICY_MODEL="${POLICY_MODEL:?Set POLICY_MODEL to Qwen2.5-VL-7B-Instruct or a compatible local path}"
 PHI_PORT="${PHI_PORT:-8001}"
 POLICY_PORT="${POLICY_PORT:-8000}"
 PHI_GPUS="${PHI_GPUS:-0}"
@@ -34,12 +34,7 @@ ALFWORLD_DATA="${ALFWORLD_DATA:-${HOME}/.cache/alfworld}"
 export PYTHONPATH="${REPO_ROOT}:${REPO_ROOT}/agent_system/environments/env_package/alfworld:${PYTHONPATH:-}"
 export ALFWORLD_DATA
 
-set +u
-if [ -f /home/Administrator/miniconda3/etc/profile.d/conda.sh ]; then
-    source /home/Administrator/miniconda3/etc/profile.d/conda.sh
-    conda activate MemCompiler
-fi
-set -u
+# Use the Python environment activated by the caller.
 
 cleanup() {
     echo "[cleanup] stopping vLLM servers..."

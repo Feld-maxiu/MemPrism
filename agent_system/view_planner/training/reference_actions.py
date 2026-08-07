@@ -3,7 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Canonical reference-next-action helpers for MemCompiler training."""
+"""Canonical reference-next-action helpers for the MemPrism Adapter."""
 
 from __future__ import annotations
 

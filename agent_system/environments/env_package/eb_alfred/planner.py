@@ -33,7 +33,11 @@ from agent_system.event_stream.entity_align import attach_images_to_event
 from agent_system.event_stream.event_stream import EventStream
 from agent_system.event_stream.events import RawEvent
 from agent_system.view_compiler.compiler import OpticCompiler
-from agent_system.view_compiler.view_types import ViewAction, get_action_by_index
+from agent_system.view_compiler.view_types import (
+    ViewAction,
+    get_action_by_index,
+    validate_action_space_metadata,
+)
 from agent_system.view_planner.encoder import (
     DEFAULT_MINILM_MODEL_NAME,
     EventWindowSummarizer,
@@ -320,7 +324,12 @@ class VLMPlanner:
 
     def act(self, observation, user_instruction):
         if isinstance(observation, dict):
-            obs = observation[self.obs_key]
+            obs = observation.get("image_path") or observation.get(self.obs_key)
+            if not obs:
+                raise ValueError(
+                    "VLMPlanner observation dict must contain a non-empty "
+                    f"'image_path' or '{self.obs_key}' value"
+                )
         else:
             obs = observation
 
@@ -419,6 +428,7 @@ def _load_policy_model(path: Path, device: torch.device) -> ViewPolicyModel:
     checkpoint = _load_torch(path)
     if not isinstance(checkpoint, dict):
         raise ValueError(f"Unsupported planner checkpoint format: {path}")
+    validate_action_space_metadata(checkpoint, source=str(path))
     cfg = _checkpoint_config(checkpoint)
     model = ViewPolicyModel(
         d_model=int(cfg["d_model"]),
@@ -462,12 +472,12 @@ def _strip_task_line(text: Any) -> str:
     return "\n".join(filtered).strip()
 
 
-class MemCompilerVLMPlanner(VLMPlanner):
-    """EB-ALFRED planner that replaces raw history with MemCompiler views.
+class MemPrismVLMPlanner(VLMPlanner):
+    """EB-ALFRED planner using MemPrism relational working-memory views.
 
     The model call and action parser remain inherited from ``VLMPlanner``. The
     prompt keeps only the most recent textual interaction steps and sends the
-    current camera frame plus one compiled MemCompiler history view.
+    current camera frame plus one compiled MemPrism history view.
     """
 
     def __init__(
@@ -733,7 +743,7 @@ class MemCompilerVLMPlanner(VLMPlanner):
             )
         return "\n\n".join(lines)
 
-    def _process_memcompiler_prompt(
+    def _process_memprism_prompt(
         self,
         user_instruction: str,
         observation_text: str,
@@ -776,6 +786,13 @@ class MemCompilerVLMPlanner(VLMPlanner):
         )
         return prompt
 
+    def _process_memcompiler_prompt(
+        self,
+        user_instruction: str,
+        observation_text: str,
+    ) -> str:
+        """Compatibility wrapper for the pre-MemPrism method name."""
+        return self._process_memprism_prompt(user_instruction, observation_text)
 
     def act(self, observation, user_instruction):
         attempt_idx = self._attempt_idx
@@ -807,7 +824,7 @@ class MemCompilerVLMPlanner(VLMPlanner):
         view_path = self._save_view_image(view_image, action_idx, attempt_idx)
         images_for_model = [obs_image_path, view_path]
 
-        prompt = self._process_memcompiler_prompt(
+        prompt = self._process_memprism_prompt(
             user_instruction=user_instruction,
             observation_text=observation_text,
         )
@@ -967,3 +984,7 @@ class MemCompilerVLMPlanner(VLMPlanner):
         })
         self._step_idx += 1
         self._pending_event = None
+
+
+# Backward-compatible class name used by existing scripts and checkpoints.
+MemCompilerVLMPlanner = MemPrismVLMPlanner

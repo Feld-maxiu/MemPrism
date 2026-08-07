@@ -15,10 +15,10 @@
 """Structured extractors C_ext for the four V3 view types."""
 
 from .base import BaseExtractor, IntermediateStruct
-from .timeline import TemporalTraceExtractor
-from .state_table import EntityStateExtractor
-from .action_outcome import ActionEffectExtractor
-from .causal_chain import DependencyChainExtractor
+from .temporal_trace import TemporalTraceExtractor
+from .entity_state import EntityStateExtractor
+from .action_effect import ActionEffectExtractor
+from .dependency_chain import DependencyChainExtractor
 
 __all__ = [
     "BaseExtractor",

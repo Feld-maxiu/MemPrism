@@ -24,3 +24,8 @@ profile_output/
 episode_*_step_*.png
 scripts/renders/
 *.partial.jsonl
+*.log
+
+# Local release configuration and local manuscripts
+configs/alfred/paper.env
+*.pdf

@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PHI_MODEL="${PHI_MODEL:-/home/Administrator/models/Qwen3-VL-2B-Instruct}"
-POLICY_MODEL="${POLICY_MODEL:-/home/Administrator/models/Qwen2.5-VL-7B-Instruct}"
+PHI_MODEL="${PHI_MODEL:?Set PHI_MODEL to Qwen3-VL-2B-Instruct or a compatible local path}"
+POLICY_MODEL="${POLICY_MODEL:?Set POLICY_MODEL to Qwen2.5-VL-7B-Instruct or a compatible local path}"
 PHI_PORT="${PHI_PORT:-8001}"
 POLICY_PORT="${POLICY_PORT:-8000}"
 
 PLANNER_CKPT="${1:-checkpoints/planner_alfworld_minilm_v2_d1_soft1_cosine50/d1_epoch_30.pt}"
-TRAJ_OUT="${2:-results/alfworld_memcompiler_planner_trajectories.jsonl}"
-METRICS_OUT="${3:-results/alfworld_memcompiler_planner_metrics.json}"
+TRAJ_OUT="${2:-results/alfworld_memprism_router_trajectories.jsonl}"
+METRICS_OUT="${3:-results/alfworld_memprism_router_metrics.json}"
 
-set +u
-source /home/Administrator/miniconda3/etc/profile.d/conda.sh
-conda activate MemCompiler
-set -u
+# Use the Python environment activated by the caller.
 
 cleanup() {
     echo "[cleanup] stopping vLLM servers..."
@@ -52,9 +49,9 @@ for i in $(seq 1 120); do
     sleep 2
 done
 
-echo "[eval] running MemCompiler planner evaluation..."
-python scripts/evaluate_memcompiler_planner_alfworld.py \
-    --planner-checkpoint "$PLANNER_CKPT" \
+echo "[eval] running MemPrism Router evaluation..."
+python scripts/evaluate_memprism_router_alfworld.py \
+    --router-checkpoint "$PLANNER_CKPT" \
     --split eval_in_distribution \
     --max-steps 50 \
     --run-full-split \

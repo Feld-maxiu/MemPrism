@@ -30,10 +30,13 @@ import torch
 
 from agent_system.event_stream.mind2web_phi_input import build_mind2web_phi_event
 
-os.environ.setdefault("HF_HOME", "/home/Administrator/models")
-os.environ.setdefault("TRANSFORMERS_CACHE", "/home/Administrator/models")
+MODEL_CACHE = os.path.expanduser(os.environ.get(
+    "MEMPRISM_MODEL_CACHE",
+    os.environ.get("HF_HOME", "~/.cache/huggingface/hub"),
+))
+os.environ.setdefault("HF_HOME", MODEL_CACHE)
+os.environ.setdefault("TRANSFORMERS_CACHE", MODEL_CACHE)
 
-MODEL_CACHE = "/home/Administrator/models"
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 
 OLD_STATS_KEYS = [

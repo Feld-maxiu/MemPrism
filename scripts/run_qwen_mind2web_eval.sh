@@ -3,9 +3,9 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-POLICY_MODEL="${POLICY_MODEL:-/home/Administrator/models/Qwen2.5-VL-7B-Instruct}"
+POLICY_MODEL="${POLICY_MODEL:?Set POLICY_MODEL to Qwen2.5-VL-7B-Instruct or a compatible local path}"
 SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-Qwen2.5-VL-7B-Instruct}"
-MIND2WEB_DATA="${MIND2WEB_DATA:-/home/Administrator/.cache/Mind2Web_ms}"
+MIND2WEB_DATA="${MIND2WEB_DATA:?Set MIND2WEB_DATA to the Mind2Web dataset root}"
 INDEX_PARQUET="${INDEX_PARQUET:-data/mind2web_evolvingrl_style/test.parquet}"
 OUTPUT_DIR="${OUTPUT_DIR:-results/mind2web_qwen25vl7b_evolvingrl_style}"
 POLICY_PORT="${POLICY_PORT:-8000}"
@@ -34,14 +34,8 @@ else
     OUTPUT_DIR_PATH="${REPO_ROOT}/${OUTPUT_DIR}"
 fi
 
-set +u
-if [[ -f /home/Administrator/miniconda3/etc/profile.d/conda.sh ]]; then
-    source /home/Administrator/miniconda3/etc/profile.d/conda.sh
-    conda activate MemCompiler
-fi
-set -u
-
-export TRANSFORMERS_OFFLINE=1
+# Use the Python environment activated by the caller.
+export TRANSFORMERS_OFFLINE="${TRANSFORMERS_OFFLINE:-1}"
 
 if [[ ! -f "${INDEX_PARQUET_PATH}" ]]; then
     echo "[eval] ERROR: index parquet not found: ${INDEX_PARQUET_PATH}" >&2

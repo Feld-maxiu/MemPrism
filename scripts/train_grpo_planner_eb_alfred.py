@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Grouped GRPO training for MemCompiler views on official ALFRED tasks.
+"""Grouped GRPO training for MemPrism views on official ALFRED tasks.
 
 This is intentionally independent from the working ALFWorld trainer.  The
 official ALFRED train split supplies grouped stochastic rollouts, while the
@@ -29,8 +29,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-MEMCOMPILER_ROOT = Path(__file__).resolve().parents[1]
-WORKSPACE_ROOT = MEMCOMPILER_ROOT.parent
+MEMPRISM_ROOT = Path(__file__).resolve().parents[1]
+# Internal compatibility alias retained for existing worker/config code.
+MEMCOMPILER_ROOT = MEMPRISM_ROOT
+WORKSPACE_ROOT = MEMPRISM_ROOT.parent
 EMBODIEDBENCH_ROOT = Path(
     os.environ.get("EMBODIEDBENCH_ROOT", WORKSPACE_ROOT / "EmbodiedBench")
 ).expanduser().resolve()
@@ -46,7 +48,7 @@ from agent_system.environments.env_package.eb_alfred.evaluator import (  # noqa:
 from agent_system.environments.env_package.eb_alfred.grpo_training import (  # noqa: E402
     OfficialAlfredTaskDataset,
     OfficialAlfredTrainEnv,
-    SamplingMemCompilerVLMPlanner,
+    SamplingMemPrismVLMPlanner,
 )
 from agent_system.environments.env_package.eb_alfred.config.system_prompts import (  # noqa: E402
     alfred_system_prompt,
@@ -423,7 +425,7 @@ class WandbLogger:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Train the MemCompiler view planner with grouped GRPO on official ALFRED.",
+        description="Train the MemPrism view planner with grouped GRPO on official ALFRED.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--alfred-root", type=Path, default=DEFAULT_ALFRED_ROOT)
@@ -507,11 +509,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--print-every", type=int, default=1)
 
     parser.add_argument("--wandb", action="store_true")
-    parser.add_argument("--wandb-project", default="memcompiler-alfred-grpo")
+    parser.add_argument("--wandb-project", default="memprism-alfred-grpo")
     parser.add_argument("--wandb-entity", default=os.environ.get("WANDB_ENTITY"))
     parser.add_argument("--wandb-run-name", default=os.environ.get("WANDB_NAME"))
     parser.add_argument("--wandb-mode", default=os.environ.get("WANDB_MODE", "online"))
-    parser.add_argument("--wandb-tags", nargs="*", default=["alfred", "grpo", "memcompiler"])
+    parser.add_argument("--wandb-tags", nargs="*", default=["alfred", "grpo", "memprism"])
 
     parser.add_argument("--worker-mode", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--worker-id", type=int, default=0, help=argparse.SUPPRESS)
@@ -917,14 +919,14 @@ def update_model_from_rollouts(
     result["update/step_weighted_advantage_mean"] = step_advantage_mean
     return result
 
-def _worker_rollout_seed(planner: SamplingMemCompilerVLMPlanner, seed: int) -> None:
+def _worker_rollout_seed(planner: SamplingMemPrismVLMPlanner, seed: int) -> None:
     planner.rollout_seed = int(seed)
     planner._sampling_generator.manual_seed(int(seed))
 
 
 def _run_one_trajectory(
     env: OfficialAlfredTrainEnv,
-    planner: SamplingMemCompilerVLMPlanner,
+    planner: SamplingMemPrismVLMPlanner,
     task: Mapping[str, Any],
     job: Mapping[str, Any],
     args: argparse.Namespace,
@@ -1114,14 +1116,14 @@ def run_worker(args: argparse.Namespace) -> int:
         exp_name=f"alfred_grpo/worker_{args.worker_id}",
         resolution=args.resolution,
     )
-    planner: Optional[SamplingMemCompilerVLMPlanner] = None
+    planner: Optional[SamplingMemPrismVLMPlanner] = None
     records_by_id = {record.trajectory_id: record for record in records}
     records = list(records_by_id.values())
     try:
         obs = env.reset()
         del obs
         examples = EB_AlfredEvaluator._load_examples("base")
-        planner = SamplingMemCompilerVLMPlanner(
+        planner = SamplingMemPrismVLMPlanner(
             args.model_name,
             "remote",
             env.language_skill_set,

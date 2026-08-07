@@ -12,13 +12,14 @@ function resolve_path() {
     fi
 }
 
-PLANNER_CKPT="${PLANNER_CKPT:-checkpoints/planner_mind2web_phi_tau2_then_tau0_calib_lr2e6/d1_epoch_1.pt}"
-MIND2WEB_DATA="${MIND2WEB_DATA:-/home/Administrator/.cache/Mind2Web_ms}"
+ROUTER_CKPT="${ROUTER_CKPT:-${PLANNER_CKPT:-checkpoints/planner_mind2web_phi_tau2_then_tau0_calib_lr2e6/d1_epoch_1.pt}}"
+PLANNER_CKPT="${PLANNER_CKPT:-${ROUTER_CKPT}}"
+MIND2WEB_DATA="${MIND2WEB_DATA:?Set MIND2WEB_DATA to the Mind2Web dataset root}"
 INDEX_PARQUET="${INDEX_PARQUET:-data/mind2web_evolvingrl_style/test.parquet}"
-OUTPUT_DIR="${OUTPUT_DIR:-results/mind2web_planner_phi_transition_eval}"
+OUTPUT_DIR="${OUTPUT_DIR:-results/mind2web_memprism_router_eval}"
 SAVE_VIEW_DIR="${SAVE_VIEW_DIR:-${OUTPUT_DIR}/views}"
 
-POLICY_MODEL="${POLICY_MODEL:-/home/Administrator/models/Qwen2.5-VL-7B-Instruct}"
+POLICY_MODEL="${POLICY_MODEL:?Set POLICY_MODEL to Qwen2.5-VL-7B-Instruct or a compatible local path}"
 SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-$(basename "${POLICY_MODEL}")}"
 POLICY_PORT="${POLICY_PORT:-8000}"
 POLICY_GPUS="${POLICY_GPUS:-0,1,2,3}"
@@ -32,7 +33,8 @@ TEMPERATURE="${TEMPERATURE:-0.0}"
 MAX_TOKENS="${MAX_TOKENS:-512}"
 MAX_CONTEXT_LENGTH="${MAX_CONTEXT_LENGTH:-32768}"
 TIMEOUT="${TIMEOUT:-120}"
-PLANNER_DEVICE="${PLANNER_DEVICE:-cuda}"
+ROUTER_DEVICE="${ROUTER_DEVICE:-${PLANNER_DEVICE:-cuda}}"
+PLANNER_DEVICE="${PLANNER_DEVICE:-${ROUTER_DEVICE}}"
 RECENT_TRACE_STEPS="${RECENT_TRACE_STEPS:-2}"
 WINDOW_SUMMARY_CHANNEL="${WINDOW_SUMMARY_CHANNEL:-action_frequency}"
 LIMIT="${LIMIT:-100}"
@@ -50,16 +52,8 @@ SAVE_VIEW_DIR_PATH="$(resolve_path "${SAVE_VIEW_DIR}")"
 MIND2WEB_DATA_PATH="$(resolve_path "${MIND2WEB_DATA}")"
 POLICY_MODEL_PATH="$(resolve_path "${POLICY_MODEL}")"
 
-set +u
-if [[ -f /home/Administrator/miniconda3/etc/profile.d/conda.sh ]]; then
-    source /home/Administrator/miniconda3/etc/profile.d/conda.sh
-    conda activate MemCompiler
-fi
-set -u
-
+# Use the Python environment and model cache configured by the caller.
 export TRANSFORMERS_OFFLINE="${TRANSFORMERS_OFFLINE:-1}"
-export HF_HOME="${HF_HOME:-/home/Administrator/models}"
-export TRANSFORMERS_CACHE="${TRANSFORMERS_CACHE:-/home/Administrator/models}"
 
 if [[ ! -f "${PLANNER_CKPT_PATH}" ]]; then
     echo "[eval] ERROR: planner checkpoint not found: ${PLANNER_CKPT_PATH}" >&2
@@ -136,6 +130,6 @@ EVAL_ARGS=(
     --save-view-every "${SAVE_VIEW_EVERY}"
 )
 
-echo "[eval] running Mind2Web planner evaluation..."
-python "${REPO_ROOT}/scripts/evaluate_memcompiler_planner_mind2web.py" "${EVAL_ARGS[@]}" "$@"
+echo "[eval] running Mind2Web MemPrism Router evaluation..."
+python "${REPO_ROOT}/scripts/evaluate_memprism_router_mind2web.py" "${EVAL_ARGS[@]}" "$@"
 echo "[eval] done."

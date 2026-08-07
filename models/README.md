@@ -13,13 +13,14 @@ Qwen2.5-VL-3B-Instruct
 Training and evaluation scripts resolve model paths in this order:
 
 1. Use `MODEL_PATH` directly if it is set.
-2. Look for `${MODEL_ROOT}/${MODEL_NAME}`. `MODEL_ROOT` defaults to `/home/Administrator/models`.
+2. Look for `${MODEL_ROOT}/${MODEL_NAME}`. `MODEL_ROOT` defaults to
+   `MEMPRISM_MODEL_CACHE`, then `HF_HOME`, then `~/.cache/memprism/models`.
 3. Fall back to the Hugging Face id `Qwen/${MODEL_NAME}`.
 
-For example, with defaults the scripts first try:
+For example, with no cache environment variables the scripts first try:
 
 ```bash
-/home/Administrator/models/Qwen2.5-VL-3B-Instruct
+~/.cache/memprism/models/Qwen2.5-VL-3B-Instruct
 ```
 
 If that directory does not contain `config.json`, they use:
@@ -57,7 +58,7 @@ MODEL_ROOT=/mnt/models MODEL_NAME=Qwen2.5-VL-3B-Instruct bash train_alfworld.sh
 
 ## Download
 
-Download the default model to `/home/Administrator/models/Qwen2.5-VL-3B-Instruct`:
+Download the default model to `${MODEL_ROOT:-~/.cache/memprism/models}/Qwen2.5-VL-3B-Instruct`:
 
 ```bash
 pip install huggingface_hub

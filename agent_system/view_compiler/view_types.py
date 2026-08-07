@@ -2,14 +2,16 @@
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 
-"""View action space A_view = T x S x G.
+"""View action space A_view = T x W x O x G.
 
-V3 defines four view types, three time windows, four outcome filters, and
-three granularities: 4 x 3 x 4 x 3 = 144 actions.
+MemPrism defines four relation types, three temporal ranges, four outcome
+filters, and three granularities: 4 x 3 x 4 x 3 = 144 joint actions.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from enum import Enum, auto
 from itertools import product
@@ -17,6 +19,10 @@ from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from agent_system.event_stream.event_stream import ScopeFilter
 from agent_system.event_stream.events import OutcomeType
+
+
+VIEW_ACTION_SCHEMA_VERSION = "memprism.view-action.v1"
+CHECKPOINT_SCHEMA_VERSION = "memprism.checkpoint.v1"
 
 
 class ViewType(Enum):
@@ -296,6 +302,41 @@ def view_action_key(action: ViewAction) -> Tuple[str, str, str, str]:
     return data["tau"], data["window"], data["filter"], data["gamma"]
 
 
+def get_action_space_fingerprint() -> str:
+    """Return a stable hash of the ordered 144-action semantic contract."""
+    payload = {
+        "schema_version": VIEW_ACTION_SCHEMA_VERSION,
+        "actions": [view_action_to_dict(action) for action in ALL_VIEW_ACTIONS],
+    }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=True,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def validate_action_space_metadata(
+    checkpoint: Mapping[str, Any],
+    source: str = "checkpoint",
+) -> None:
+    """Reject explicitly incompatible metadata while accepting legacy files."""
+    schema_version = checkpoint.get("view_action_schema_version")
+    if schema_version is not None and schema_version != VIEW_ACTION_SCHEMA_VERSION:
+        raise ValueError(
+            f"{source} uses view action schema {schema_version!r}; "
+            f"expected {VIEW_ACTION_SCHEMA_VERSION!r}"
+        )
+    fingerprint = checkpoint.get("view_action_space_fingerprint")
+    expected = get_action_space_fingerprint()
+    if fingerprint is not None and fingerprint != expected:
+        raise ValueError(
+            f"{source} has an incompatible 144-action ordering: "
+            f"{fingerprint!r} != {expected!r}"
+        )
+
+
 def _lookup_axis(raw_value: Any, axis_name: str, mapping: Mapping[str, Any]) -> Any:
     key = _canonical_key(raw_value)
     if key not in mapping:
@@ -334,17 +375,29 @@ def action_index_from_dict(data: Mapping[str, Any]) -> int:
     return view_action_from_dict(data).action_index
 
 
-def get_action_space_description() -> Dict[str, Any]:
-    return {
+def get_action_space_description(include_legacy: bool = True) -> Dict[str, Any]:
+    """Describe the ordered four-factor action space.
+
+    ``include_legacy`` retains the historical nested ``sigma`` object for old
+    callers. Canonical MemPrism outputs use the top-level ``window`` and
+    ``filter`` factors.
+    """
+    description: Dict[str, Any] = {
+        "schema_version": VIEW_ACTION_SCHEMA_VERSION,
+        "fingerprint": get_action_space_fingerprint(),
         "tau": TAU_LABELS,
-        "sigma": {
-            "window": WINDOW_LABELS,
-            "filter": FILTER_LABELS,
-        },
+        "window": WINDOW_LABELS,
+        "filter": FILTER_LABELS,
         "gamma": GAMMA_LABELS,
         "num_actions": len(ALL_VIEW_ACTIONS),
         "actions": [view_action_to_dict(a) for a in ALL_VIEW_ACTIONS],
     }
+    if include_legacy:
+        description["sigma"] = {
+            "window": WINDOW_LABELS,
+            "filter": FILTER_LABELS,
+        }
+    return description
 
 
 def get_action_by_index(index: int) -> ViewAction:
