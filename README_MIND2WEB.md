@@ -39,6 +39,22 @@ training to the canonical `scripts/train_memprism_router.py` entry point.
 Mind2Web checkpoints use the `action_frequency` window-summary channel; use the
 same channel at evaluation time.
 
+The script runs the whole pipeline through
+`scripts/run_mind2web_distill_pipeline.py`. Set `PIPELINE_STEP` to run one stage
+at a time, and `TRAJECTORY_OUT`, `DISTILL_OUT`, and `PREPROCESSED_OUTPUT_DIR` to
+control where each intermediate artifact lands.
+
+### Expected differences from the reported numbers
+
+Running D1 yourself will not necessarily reproduce the paper's numbers. The
+teacher labels depend on which view teacher you call and how it decodes, and
+those APIs change over time, so a different or updated teacher model, endpoint,
+temperature, or top-k shifts the distribution the Router learns from. Labeling
+every decision point across the training split is also expensive in API credit.
+
+For those reasons we publish the D1 checkpoints used for our results. That
+release is still in progress, so the download link is not yet available here.
+
 ## Replay evaluation
 
 Prepare the index parquet first:

@@ -100,6 +100,23 @@ The ALFWorld and ALFRED guides are compatibility contracts: their existing
 commands continue to launch the same underlying training/evaluation code and
 load the same checkpoint format after the MemPrism rename.
 
+## Router initialization checkpoints
+
+Every benchmark starts from a D1 (SFT) Router checkpoint distilled from a
+strong view teacher. Each guide documents the full D1 pipeline, so you can
+build that checkpoint yourself.
+
+Two caveats apply if you do. The teacher distribution depends on which
+reference policy and view teacher you call and on how they decode, and those
+APIs change over time, so a different or updated teacher, endpoint,
+temperature, or top-k will shift the labels and may not reproduce the reported
+numbers. Distillation is also the expensive part of this repository, because it
+issues one teacher call per labeled decision point across the training split.
+
+We therefore publish the D1 checkpoints used for our results, so the GRPO and
+evaluation stages can be reproduced without paying for distillation. That
+release is still in progress and the download links are not yet available here.
+
 ## Installation
 
 The full repository inherits substantial veRL/verl-agent/AgentOCR dependencies.

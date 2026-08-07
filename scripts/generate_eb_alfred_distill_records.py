@@ -96,7 +96,7 @@ def parse_args() -> argparse.Namespace:
                         help="Directory containing saved observation images. "
                              "Defaults to <input>.images/")
     parser.add_argument("--model", default=os.environ.get("OPENAI_MODEL", "gpt-5.4"))
-    parser.add_argument("--base-url", default=os.environ.get("OPENAI_BASE_URL", "https://yunwu.ai/v1"))
+    parser.add_argument("--base-url", default=os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"))
     parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--max-retries", type=int, default=4)
@@ -586,7 +586,7 @@ def main() -> int:
     # Setup teacher client
     api_key = os.environ.get(args.api_key_env, "dummy")
     base_url = args.base_url or os.environ.get("OPENAI_BASE_URL",
-                                                "https://yunwu.ai/v1")
+                                                "https://api.openai.com/v1")
     client: Optional[MultimodalChatClient] = None
     if not args.mock:
         client = MultimodalChatClient(

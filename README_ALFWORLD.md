@@ -1,12 +1,12 @@
 # MemPrism: ALFWorld grouped-GRPO reproduction
 
-This guide reproduces the **ALFWorld Router grouped-GRPO stage only**. Start
-from the released D1-initialized Router checkpoint, then fine-tune the Router
-with on-policy grouped GRPO on ALFWorld text games.
+This guide reproduces the **ALFWorld Router pipeline**: D1 (SFT) distillation
+from a strong view teacher, followed by on-policy grouped GRPO on ALFWorld text
+games.
 
-It deliberately does **not** cover reference-trajectory collection or SFT/D1
-training: those stages are represented by the released cold-start checkpoint.
-The top-level [README.md](README.md) links the separate ALFRED pipeline.
+Section 5 documents the full D1 pipeline. If you only want the GRPO stage, skip
+it and start from the released D1 checkpoint described there. The top-level
+[README.md](README.md) links the separate ALFRED and Mind2Web pipelines.
 
 The command blocks below are a compatibility contract. The legacy environment
 name, planner-named variables, checkpoint paths, and
@@ -132,12 +132,12 @@ excludes the unsupported `movable` and `Sliced` variants.
 
 ## 3. Place the model weights and cold-start checkpoint
 
-Download the models and the released D1 planner checkpoint to local storage:
+Download the models and the D1 Router checkpoint to local storage:
 
 ```bash
 export POLICY_MODEL=/models/Qwen2.5-VL-7B-Instruct
 export PHI_MODEL=/models/Qwen3-VL-2B-Instruct
-export INIT_CKPT=/checkpoints/memcompiler_alfworld_d1.pt
+export INIT_CKPT=/checkpoints/memprism_alfworld_d1.pt
 export MEMPRISM_MODEL_CACHE=/models/cache
 
 # MiniLM must resolve at this path for offline runs:
@@ -148,6 +148,10 @@ test -f "$MEMPRISM_MODEL_CACHE/sentence-transformers/all-MiniLM-L6-v2/config.jso
 
 `INIT_CKPT` is both the initial trainable policy and, by default, the fixed D1
 reference policy for the KL term. Keep it unchanged during a fresh GRPO run.
+
+To produce this checkpoint yourself, see [section 5](#5-d1-sft-distillation).
+We also publish the D1 checkpoints we used; that release is still in progress,
+so the download link is not yet available here.
 
 ## 4. Smoke test
 
@@ -176,7 +180,80 @@ optimizer update, checkpoint writing, and validation. With only two rollout
 trajectories, both rewards may be identical, yielding no policy-gradient update;
 that is expected for a smoke test.
 
-## 5. Default GRPO run
+## 5. D1 (SFT) distillation
+
+This stage produces `INIT_CKPT`. It has two API-driven steps and one local
+training step.
+
+### 5.1 Steps A and B: reference rollout and view-teacher labels
+
+`scripts/run_alfworld_reference_distill_pipeline.py` runs both steps. Step A
+rolls out an LLM reference policy in ALFWorld and saves trajectories; step B
+asks the view teacher for a top-k distribution over the 144 view actions at
+each decision point.
+
+```bash
+export OPENAI_API_KEY=...
+export OPENAI_BASE_URL=https://api.openai.com/v1
+
+python scripts/run_alfworld_reference_distill_pipeline.py \
+  --alfworld-data "$ALFWORLD_DATA" \
+  --split train \
+  --reference-model gpt-5.4 \
+  --teacher-model gpt-5.4 \
+  --top-k 5 \
+  --env-num 8 \
+  --max-steps 50 \
+  --trajectory-out data/memprism/alfworld_reference_trajectories.jsonl \
+  --metrics-out logs/memprism/alfworld_reference_metrics.json \
+  --distill-out data/memprism/alfworld_distill_records.pt \
+  --distill-jsonl logs/memprism/alfworld_distill_records.jsonl \
+  --resume
+```
+
+Both models are configurable. `--reference-model` drives step A, and
+`--teacher-model` produces the view labels; both default to `--model`. Use
+`--api-concurrency` and `--teacher-api-concurrency` to match your rate limits,
+and `--resume` to continue an interrupted run. By default only successful
+reference trajectories are labeled; pass `--save-all-trajectories` to keep all
+of them.
+
+### 5.2 Step D1: train the Router on the teacher distribution
+
+```bash
+python scripts/train_memprism_router.py \
+  --stage d1 \
+  --distill-data data/memprism/alfworld_distill_records.pt \
+  --feature-mode encoder \
+  --window-summary-channel legacy \
+  --d1-epochs 3 \
+  --batch-size 256 \
+  --lr 1e-4 \
+  --output-dir checkpoints/memprism_alfworld_d1
+```
+
+Use the resulting `final.pt` as `INIT_CKPT` in section 3. ALFWorld checkpoints
+must keep `--window-summary-channel legacy`; that value is a feature contract
+between training and evaluation.
+
+### 5.3 Expected differences from the reported numbers
+
+Running D1 yourself will not necessarily reproduce the paper's numbers. The
+teacher distribution depends on the reference policy and the view teacher, and
+those APIs change over time; a different or updated teacher model, a different
+endpoint, decoding temperature, top-k, or the set of trajectories that happen
+to succeed in step A all shift the labels the Router learns from.
+
+Steps A and B are also the expensive part of this repository: they issue one
+reference-policy call per environment step and one teacher call per labeled
+decision point across the training split, so a full run costs a substantial
+amount of API credit.
+
+For those two reasons we publish the D1 checkpoints used for our results, so
+the GRPO stage can be reproduced without paying for distillation. That release
+is still in progress and the download link is not yet available here.
+
+## 6. Default GRPO run
 
 The checked-in defaults reproduce the final ALFWorld GRPO configuration:
 

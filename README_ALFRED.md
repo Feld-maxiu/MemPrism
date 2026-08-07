@@ -226,27 +226,86 @@ SGLang accepts the Hugging Face model IDs in the example config directly. For
 offline runs, download the models first and replace `MODEL_PATH` and
 `PHI_MODEL_PATH` with their local directories.
 
-### 4. Install the released ALFRED initialization checkpoint
+### 4. Obtain the D1 (SFT) initialization checkpoint
 
-Download the
-[released ALFRED initialization checkpoint](https://gitee.com/feld-ceng/mem-compiler/releases)
-and save it at:
+This SFT-initialized checkpoint is the policy initialization used by both
+evaluation and GRPO. Save it at:
 
 ```text
 artifacts/alfred/initialization/final.pt
 ```
 
-Verify it before use:
+We publish the D1 checkpoint we used, recorded in
+`configs/alfred/artifacts.example.json` and distributed as a release asset
+rather than committed to Git. That release is still in progress, so the
+download link is not yet available here. Once it is published, verify the
+binary before use:
 
 ```bash
 echo "dcd72208ba88f9e0b283c53030cddea05eb987dd6d0fe07cc319f153fc22b6f1  artifacts/alfred/initialization/final.pt" \
   | sha256sum -c -
 ```
 
-This SFT-initialized ALFRED checkpoint is the policy initialization used by
-both evaluation and GRPO. Its release record is
-`configs/alfred/artifacts.example.json`; the 52 MB binary is distributed as a
-release asset rather than committed to Git.
+To build the checkpoint yourself, run the D1 pipeline below instead.
+
+#### 4.1 Replay expert demonstrations
+
+`scripts/replay_eb_alfred_expert.py` restores each scene in AI2-THOR, executes
+the recorded low-level actions, and writes multimodal trajectory records. It
+needs the simulator environment and an X display:
+
+```bash
+DISPLAY=:1.0 conda run -n embench python scripts/replay_eb_alfred_expert.py \
+  --split base \
+  --output data/memprism/eb_alfred_expert_trajectories.jsonl
+```
+
+#### 4.2 Query the multimodal view teacher
+
+```bash
+export OPENAI_API_KEY=...
+export OPENAI_BASE_URL=https://api.openai.com/v1
+
+python scripts/generate_eb_alfred_distill_records.py \
+  --input data/memprism/eb_alfred_expert_trajectories.jsonl \
+  --output data/memprism/eb_alfred_distill_records.pt \
+  --output-jsonl logs/memprism/eb_alfred_distill_records.jsonl \
+  --model gpt-5.4 \
+  --top-k 3 \
+  --window-summary-channel legacy
+```
+
+The teacher sees observation images, so `--num-history-images` and
+`--api-concurrency` control cost and throughput. Use `--mock` for a no-API dry
+run of the record format.
+
+#### 4.3 Train the Router
+
+```bash
+python scripts/train_memprism_router.py \
+  --stage d1 \
+  --distill-data data/memprism/eb_alfred_distill_records.pt \
+  --feature-mode encoder \
+  --window-summary-channel legacy \
+  --d1-epochs 3 \
+  --batch-size 256 \
+  --lr 1e-4 \
+  --output-dir checkpoints/memprism_alfred_d1
+```
+
+Use the resulting `final.pt` as `INIT_CHECKPOINT` and `REF_CHECKPOINT`. The
+`legacy` window-summary channel is a feature contract shared by training and
+evaluation; do not mix channels across stages.
+
+#### 4.4 Expected differences from the reported numbers
+
+Running D1 yourself will not necessarily reproduce the paper's numbers. The
+teacher labels depend on which multimodal teacher you call and how it decodes,
+and those APIs change over time, so a different or updated teacher model,
+endpoint, temperature, or top-k shifts the distribution the Router learns.
+Replaying expert demonstrations plus one teacher call per labeled decision
+point is also expensive in both simulator time and API credit, which is why we
+publish the checkpoint above.
 
 ### 5. Configure paths
 
