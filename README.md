@@ -79,29 +79,6 @@ release is still in progress and the download links are not yet available here.
 This section documents the **official ALFRED training** and **EB-ALFRED
 evaluation** pipeline.
 
-## Method at a glance
-
-```text
-ALFRED action + synchronized RGB/text feedback
-                         |
-                         v
-       Recorder: RawEvent -> Phi -> EventStream
-                         |
-                         v
-        Router: select 1 of 144 joint actions
-                         |
-                         v
-       Composer: build the relational structure
-                         |
-                         v
-       Render: deterministic optical working memory
-                         |
-                         v
-              frozen task VLM -> action
-
-       Adapter (training only): SFT / grouped GRPO
-```
-
 The released ALFRED configuration uses:
 
 - **Qwen2.5-VL-7B-Instruct** as the task policy;
@@ -113,30 +90,6 @@ Phi is called twice per event. Stage 1 extracts semantic fields and sparse
 event-related entity candidates and predicts their boxes in the current RGB
 frame. This separation prevents free-form visual detections from changing the
 semantic event.
-
-## Repository layout
-
-```text
-agent_system/
-  environments/env_package/eb_alfred/  EB-ALFRED planner and evaluator
-  event_stream/                         raw/structured events and Phi
-  view_compiler/                        extractors and optical renderers
-  view_planner/                         144-action view policy and training
-configs/alfred/
-  paper.env.example                     paths and paper configuration
-  artifacts.example.json                model/checkpoint provenance
-requirements/
-  alfred-sim.txt                        tested simulator overlay
-  alfred-server.txt                     tested SGLang server overlay
-scripts/alfred/
-  doctor.sh                             preflight checks
-  smoke_test.sh                         one-task evaluation
-  evaluate.sh                           full EB-ALFRED evaluation
-  train_grpo.sh                         official ALFRED GRPO
-third_party/embodiedbench/
-  setup.sh                              pinned checkout + patch installer
-  alfred_sync.patch                     required simulator/evaluator fixes
-```
 
 ## Benchmarks and data
 
@@ -997,6 +950,45 @@ teacher labels depend on which view teacher you call and how it decodes, and
 those APIs change over time, so a different or updated teacher model, endpoint,
 temperature, or top-k shifts the distribution the Router learns from. Labeling
 every decision point across the training split is also expensive in API credit.
+
+## Grouped GRPO on replay
+
+Mind2Web transitions are teacher-forced, so this stage optimizes view selection
+under the state distribution of the human trajectories rather than closed-loop
+web control. For each task the trainer samples `--group-size` view-action
+trajectories, replays each one, scores it from step-level correctness,
+normalizes returns within the task group, and applies the same clipped GRPO
+objective as the ALFWorld stage. Only the Router is updated.
+
+```bash
+python scripts/train_grpo_router_mind2web.py \
+  --mind2web-data "$MIND2WEB_DATA" \
+  --index-parquet data/mind2web_evolvingrl_style/train.parquet \
+  --router-checkpoint checkpoints/memprism_router_mind2web_d1/final.pt \
+  --output-dir checkpoints/memprism_router_mind2web_grpo \
+  --window-summary-channel action_frequency \
+  --tasks-per-iteration 8 \
+  --group-size 16 \
+  --reward action_accuracy \
+  --api-base http://localhost:8000/v1 \
+  --model-name Qwen/Qwen2.5-VL-7B-Instruct \
+  --save-rollouts
+```
+
+`--reward` selects the trajectory return: `action_accuracy` (mean step
+correctness), `episode_success` (exact match on every step), or `mixed`
+(`action_accuracy + --episode-success-coef * success`). As in ALFWorld, a group
+whose replays all earn the same return has zero advantage and produces no
+gradient, so `mixed` is useful when exact-match returns are sparse.
+
+`--mock` runs the loop with gold actions instead of the task policy, which is
+the cheapest way to check the data path. `--phi-backend` accepts the same
+values as the evaluator, and `--window-summary-channel` must match the channel
+used by the D1 checkpoint.
+
+Every iteration appends metrics to `OUTPUT_DIR/metrics.jsonl` and saves
+`grpo_iter_<N>.pt`; `--save-rollouts` also writes per-trajectory returns and
+selected view actions.
 
 ## Replay evaluation
 
