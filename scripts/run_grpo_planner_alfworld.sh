@@ -59,7 +59,8 @@ export ALFWORLD_DATA
 export WANDB_PROJECT
 export WANDB_NAME="${WANDB_RUN_NAME}"
 
-# Use the Python environment activated by the caller (see README_ALFWORLD.md).
+# Use the Python environment activated by the caller (see the ALFWorld section
+# of README.md).
 
 cleanup() {
     echo "[cleanup] stopping vLLM servers..."

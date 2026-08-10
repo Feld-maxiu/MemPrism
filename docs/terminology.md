@@ -55,7 +55,7 @@ The first MemPrism release preserves:
 - `OpticCompiler` and `ViewPlanner`;
 - planner-named checkpoint state-dict keys;
 - the existing ALFWorld and ALFRED launcher filenames and CLI/environment
-  variables documented in `README_ALFWORLD.md` and `README_ALFRED.md`.
+  variables documented in the ALFWorld and ALFRED sections of `README.md`.
 
 Canonical code and documentation should use MemPrism names. Legacy names are
 allowed only in compatibility shims, migration notes, old artifact readers, and

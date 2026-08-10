@@ -8,7 +8,7 @@
     "revision": null
   },
   "alfred_initialization_checkpoint": {
-    "note": "D1 (SFT) Router initialization. Release in progress; build it with the D1 pipeline in README_ALFRED.md until the asset is published.",
+    "note": "D1 (SFT) Router initialization. Release in progress; build it with the D1 pipeline in the ALFRED section of README.md until the asset is published.",
     "download_page": "https://gitee.com/feld-ceng/mem-compiler/releases",
     "path": "artifacts/alfred/initialization/final.pt",
     "sha256": "dcd72208ba88f9e0b283c53030cddea05eb987dd6d0fe07cc319f153fc22b6f1"

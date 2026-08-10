@@ -130,12 +130,14 @@ def test_router_alias_preserves_checkpoint_parameter_names():
     assert "head_action.bias" in keys
 
 
-def test_benchmark_readmes_keep_legacy_commands_and_canonical_wrappers():
-    alfworld = (REPO_ROOT / "README_ALFWORLD.md").read_text(encoding="utf-8")
-    alfred = (REPO_ROOT / "README_ALFRED.md").read_text(encoding="utf-8")
-    assert "bash scripts/run_grpo_planner_alfworld.sh" in alfworld
-    assert "bash scripts/run_grpo_router_alfworld.sh" in alfworld
-    assert "bash scripts/alfred/smoke_test.sh" in alfred
-    assert "bash scripts/alfred/evaluate.sh" in alfred
+def test_readme_keeps_legacy_commands_and_canonical_wrappers():
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    for section in ("# ALFRED / EB-ALFRED", "# ALFWorld", "# Mind2Web"):
+        assert section in readme
+    assert "bash scripts/run_grpo_planner_alfworld.sh" in readme
+    assert "bash scripts/run_grpo_router_alfworld.sh" in readme
+    assert "bash scripts/alfred/smoke_test.sh" in readme
+    assert "bash scripts/alfred/evaluate.sh" in readme
+    assert "bash scripts/run_mind2web_planner_sft.sh" in readme
     assert (REPO_ROOT / "scripts/run_eb_alfred_memprism_router.sh").is_file()
     assert (REPO_ROOT / "scripts/run_eb_alfred_memcompiler_planner.sh").is_file()
