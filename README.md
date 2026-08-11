@@ -55,22 +55,53 @@ The action order is a checkpoint contract. See
 contract, including the pre-rename `MemCompiler*` aliases that remain
 available.
 
-## Router initialization checkpoints
+## Two reproduction paths
 
-Every benchmark starts from a D1 (SFT) Router checkpoint distilled from a
-strong view teacher. Each guide below documents the full D1 pipeline, so you
-can build that checkpoint yourself.
+Every benchmark in this repository follows the same three stages:
 
-Two caveats apply if you do. The teacher distribution depends on which
-reference policy and view teacher you call and on how they decode, and those
-APIs change over time, so a different or updated teacher, endpoint,
-temperature, or top-k will shift the labels and may not reproduce the reported
-numbers. Distillation is also the expensive part of this repository, because it
-issues one teacher call per labeled decision point across the training split.
+```text
+D1 (SFT) Router distillation  ->  grouped GRPO  ->  evaluation
+```
 
-We therefore publish the D1 checkpoints used for our results, so the GRPO and
-evaluation stages can be reproduced without paying for distillation. That
-release is still in progress and the download links are not yet available here.
+D1 is where reproduction is hardest and most expensive, so there are two ways
+to run this repository.
+
+### Path A — start from our published D1 checkpoint (recommended)
+
+Download the D1 Router checkpoint we used for our results, verify its SHA256,
+and start at GRPO or evaluation. Distillation is skipped entirely.
+
+**We recommend this path.** It removes the API cost of distillation, and it
+fixes the Router initialization to the exact one behind our reported numbers,
+which is the only way to compare against them on equal footing.
+
+| Benchmark | What to run |
+| --- | --- |
+| ALFRED / EB-ALFRED | Install (steps 1–3, 5), download the checkpoint in step 4, then [GRPO training](#grpo-training-on-official-alfred) or [Quick start](#quick-start) evaluation |
+| ALFWorld | Install (steps 1–2), download the checkpoint in step 3, then the [smoke test](#4-smoke-test) and [default GRPO run](#6-default-grpo-run); skip section 5 |
+| Mind2Web | Download the checkpoint, then [grouped GRPO on replay](#grouped-grpo-on-replay) or [replay evaluation](#replay-evaluation); skip the D1 pipeline |
+
+The checkpoints are distributed as release assets rather than committed to Git,
+and their identities are recorded in `configs/alfred/artifacts.example.json`.
+**That release is still in progress, so the download links are not yet
+available here.** Until they are, Path B is the only way to obtain a D1
+checkpoint.
+
+### Path B — build everything from scratch
+
+Run the full D1 pipeline yourself: reference rollouts, view-teacher labeling,
+and soft-distillation training, then GRPO and evaluation. Every benchmark
+section below documents its complete D1 commands.
+
+Two caveats apply. The teacher distribution depends on which reference policy
+and view teacher you call and on how they decode, and those APIs change over
+time, so a different or updated teacher, endpoint, temperature, or top-k will
+shift the labels and **may not reproduce the reported numbers**. Distillation
+is also the expensive part of this repository, because it issues one teacher
+call per labeled decision point across the training split.
+
+Choose Path B if you want to study the distillation stage itself, swap in a
+different teacher, or extend MemPrism to a new benchmark.
 
 ---
 
@@ -243,6 +274,8 @@ evaluation and GRPO. Save it at:
 artifacts/alfred/initialization/final.pt
 ```
 
+#### Path A: download our checkpoint (recommended)
+
 We publish the D1 checkpoint we used, recorded in
 `configs/alfred/artifacts.example.json` and distributed as a release asset
 rather than committed to Git. That release is still in progress, so the
@@ -254,7 +287,11 @@ echo "dcd72208ba88f9e0b283c53030cddea05eb987dd6d0fe07cc319f153fc22b6f1  artifact
   | sha256sum -c -
 ```
 
-To build the checkpoint yourself, run the D1 pipeline below instead.
+Then continue at step 5. Sections 4.1 to 4.3 can be skipped.
+
+#### Path B: build the checkpoint yourself
+
+Run sections 4.1 to 4.3 in order.
 
 #### 4.1 Replay expert demonstrations
 
@@ -312,8 +349,8 @@ teacher labels depend on which multimodal teacher you call and how it decodes,
 and those APIs change over time, so a different or updated teacher model,
 endpoint, temperature, or top-k shifts the distribution the Router learns.
 Replaying expert demonstrations plus one teacher call per labeled decision
-point is also expensive in both simulator time and API credit, which is why we
-publish the checkpoint above.
+point is also expensive in both simulator time and API credit. This is why we
+recommend Path A and publish the checkpoint above.
 
 ### 5. Configure paths
 
@@ -670,7 +707,12 @@ test -f "$MEMPRISM_MODEL_CACHE/sentence-transformers/all-MiniLM-L6-v2/config.jso
 `INIT_CKPT` is both the initial trainable policy and, by default, the fixed D1
 reference policy for the KL term. Keep it unchanged during a fresh GRPO run.
 
-To produce this checkpoint yourself, see section 5 below.
+**Path A (recommended):** use the published ALFWorld D1 checkpoint as
+`INIT_CKPT` and go straight to section 4. Section 5 can be skipped entirely.
+That release is still in progress, so the download link is not yet available
+here.
+
+**Path B:** produce `INIT_CKPT` yourself by running section 5 first.
 
 ## 4. Smoke test
 
@@ -700,6 +742,9 @@ trajectories, both rewards may be identical, yielding no policy-gradient
 update; that is expected for a smoke test.
 
 ## 5. D1 (SFT) distillation
+
+**Path B only.** If you are using our published D1 checkpoint, skip to section
+6.
 
 This stage produces `INIT_CKPT`. It has two API-driven steps and one local
 training step.
@@ -766,7 +811,7 @@ to succeed in step A all shift the labels the Router learns from.
 Steps A and B are also the expensive part of this repository: they issue one
 reference-policy call per environment step and one teacher call per labeled
 decision point across the training split, so a full run costs a substantial
-amount of API credit.
+amount of API credit. This is why we recommend Path A.
 
 ## 6. Default GRPO run
 
@@ -907,7 +952,12 @@ replay**. The task policy predicts `CLICK`, `TYPE`, or `SELECT`, but the next
 page snapshot and the event appended to `EventStream` come from the human
 trajectory. Exact episode success is therefore not closed-loop browser success.
 
-## Training
+## D1 (SFT) training
+
+**Path B only.** If you are using our published Mind2Web D1 checkpoint, skip to
+[grouped GRPO on replay](#grouped-grpo-on-replay) and point
+`--router-checkpoint` at it. That release is still in progress, so the download
+link is not yet available here.
 
 The Mind2Web Router is trained with action-conditioned supervised
 initialization:
@@ -950,6 +1000,7 @@ teacher labels depend on which view teacher you call and how it decodes, and
 those APIs change over time, so a different or updated teacher model, endpoint,
 temperature, or top-k shifts the distribution the Router learns from. Labeling
 every decision point across the training split is also expensive in API credit.
+This is why we recommend Path A.
 
 ## Grouped GRPO on replay
 
