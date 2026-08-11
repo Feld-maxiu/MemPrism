@@ -77,7 +77,7 @@ which is the only way to compare against them on equal footing.
 
 | Benchmark | What to run |
 | --- | --- |
-| ALFRED / EB-ALFRED | Install (steps 1–3, 5), download the checkpoint in step 4, then [GRPO training](#grpo-training-on-official-alfred) or [Quick start](#quick-start) evaluation |
+| ALFRED / EB-ALFRED | Install (steps 1–3, 5), download the checkpoint in step 4, then [GRPO training](#grpo-training-on-official-alfred) |
 | ALFWorld | Install (steps 1–2), download the checkpoint in step 3, then the [smoke test](#4-smoke-test) and [default GRPO run](#6-default-grpo-run); skip section 5 |
 | Mind2Web | Download the checkpoint, then [grouped GRPO on replay](#grouped-grpo-on-replay) or [replay evaluation](#replay-evaluation); skip the D1 pipeline |
 
@@ -385,45 +385,6 @@ conda run -n embench python \
 Detach with `Ctrl-b d`. On an eight-GPU node, workers use `:1.0` through
 `:1.7`. Never assign the same screen to concurrent Unity workers.
 
-## Quick start
-
-Run a one-task smoke test first:
-
-```bash
-bash scripts/alfred/smoke_test.sh configs/alfred/paper.env
-```
-
-The smoke test uses `base`, one worker, one display, and a 0.02 sampling ratio.
-It starts both SGLang servers when `START_SERVER=1` and `START_PHI_SERVER=1`.
-
-Then run the complete 150-task evaluation:
-
-```bash
-bash scripts/alfred/evaluate.sh configs/alfred/paper.env
-```
-
-To attach to servers that are already running on the configured ports, set:
-
-```bash
-START_SERVER=0 START_PHI_SERVER=0 \
-  bash scripts/alfred/evaluate.sh configs/alfred/paper.env
-```
-
-Evaluation results are written to:
-
-```text
-running/eb_alfred/<model>_<experiment>/
-  worker_<id>/<subset>/
-    images/
-    memprism_views/episode_<id>/
-    structured_events/*.jsonl
-    results/
-  results/summary.json
-```
-
-Result merging is idempotent: an existing merged episode list and summary are
-replaced from the current worker outputs.
-
 ## GRPO training on official ALFRED
 
 Validate the official ALFRED data layout without starting Unity:
@@ -455,7 +416,7 @@ The paper configuration is:
 | precision | BF16 |
 | rollout temperature | 1.0 |
 | seed | 7 |
-| validation | all 150 EB-ALFRED tasks every 10 iterations |
+| validation | 150 EB-ALFRED tasks every 10 iterations |
 
 Launch training:
 
@@ -498,19 +459,41 @@ Log in once with the server or simulator environment:
 Training writes `metrics.jsonl`, public rollout JSONL, worker progress/log
 files, validation summaries, and `grpo_iter_<n>.pt` under `OUTPUT_DIR`.
 
-## Reference checkpoint result
+## Validation during training
 
-Before GRPO, the D1 initialization checkpoint was evaluated on all 150
-EB-ALFRED tasks:
+Every 10 iterations (`VAL_EVERY`) the trainer pauses and runs the EB-ALFRED
+benchmark on the **first three subsets** — `base`, `common_sense`, and
+`complex_instruction` — at 50 tasks each, so **150 tasks per validation pass**.
+This is the reported evaluation; there is no separate evaluation stage to run
+afterwards.
 
-| Metric | Value |
-| --- | ---: |
-| task success | 0.2067 |
-| task progress | 0.2889 |
-| invalid-action ratio | 0.2424 |
+The subsets come from `EVAL_SETS` in `configs/alfred/paper.env`, which is passed
+to the trainer as `--val-sets`:
 
-These numbers are a pipeline sanity reference, not a promise of bitwise
-identity across GPU drivers or model-server versions.
+```bash
+EVAL_SETS=base,common_sense,complex_instruction
+VAL_EVERY=10
+VAL_WORKERS=8
+```
+
+Validation runs at the full sampling ratio with `VAL_WORKERS` parallel Unity
+workers on screens `:1.0` to `:1.7`. Each pass writes:
+
+```text
+$OUTPUT_DIR/validation/iter_<NNNN>/
+  summary.json
+  validation.log
+```
+
+and logs `val/task_success`, `val/task_progress`, `val/reward`,
+`val/invalid_action_ratio`, and `val/episodes` to `metrics.jsonl` and W&B.
+Per-episode artifacts, including rendered `memprism_views/` and
+`structured_events/*.jsonl`, land under EmbodiedBench's
+`running/eb_alfred/<model>_<experiment>/`.
+
+Set `--skip-validation` to disable validation, or lower `VAL_EVERY` to
+validate more often. Validation dominates wall-clock time in a full run,
+because each pass is a complete 150-task benchmark.
 
 ## ALFRED troubleshooting
 

@@ -136,8 +136,7 @@ def test_readme_keeps_legacy_commands_and_canonical_wrappers():
         assert section in readme
     assert "bash scripts/run_grpo_planner_alfworld.sh" in readme
     assert "bash scripts/run_grpo_router_alfworld.sh" in readme
-    assert "bash scripts/alfred/smoke_test.sh" in readme
-    assert "bash scripts/alfred/evaluate.sh" in readme
+    assert "bash scripts/alfred/train_grpo.sh" in readme
     assert "bash scripts/run_mind2web_planner_sft.sh" in readme
     assert (REPO_ROOT / "scripts/run_eb_alfred_memprism_router.sh").is_file()
     assert (REPO_ROOT / "scripts/run_eb_alfred_memcompiler_planner.sh").is_file()
